@@ -72,6 +72,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "ui/gfx/geometry/quad_f.h"
+#include "ui/gfx/geometry/vector2d_f.h"
 
 namespace blink {
 
@@ -1677,8 +1678,8 @@ DOMRectList* Range::getClientRects() const {
     }
     if (!skip_offset) {
       for (gfx::QuadF& quad : quads) {
-        quad.Offset(owner_document_->GetNoiseFactorX(),
-                    owner_document_->GetNoiseFactorY());
+        quad += gfx::Vector2dF(owner_document_->GetNoiseFactorX(),
+                               owner_document_->GetNoiseFactorY());
       }
     }
   }

@@ -649,24 +649,29 @@
         const voices = await new Promise((resolve) => {
           const cur = speechSynthesis.getVoices();
           if (cur && cur.length > 0) return resolve(cur);
-          const t = setTimeout(() => resolve(speechSynthesis.getVoices() || []), 600);
+          const t = setTimeout(() => resolve(speechSynthesis.getVoices() || []), 1800);
           speechSynthesis.onvoiceschanged = () => {
-            clearTimeout(t);
-            resolve(speechSynthesis.getVoices() || []);
+            const next = speechSynthesis.getVoices() || [];
+            if (next.length > 0) {
+              clearTimeout(t);
+              resolve(next);
+            }
           };
         });
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const names = voices.map((v) => v.name);
         const appleLeak = names.filter((n) => /\b(Samantha|Tingting|Eddy|Flo|Grandma|Shelley|Sandy|Reed|Mei-Jia|Sinji)\b/i.test(n));
+        const winLeak = names.filter((n) => /\bMicrosoft\b/i.test(n));
         const gl = document.createElement('canvas').getContext('webgl');
         const exts = gl ? (gl.getSupportedExtensions() || []) : [];
         const astcLeak = exts.includes('WEBGL_compressed_texture_astc') || exts.includes('WEBGL_compressed_texture_etc');
         let ok = true;
-        if (plat.includes('win')) ok = appleLeak.length === 0 && !astcLeak && names.some((n) => /Microsoft/i.test(n));
-        else if (plat.includes('linux')) ok = appleLeak.length === 0 && !astcLeak;
+        if (plat.includes('win')) ok = appleLeak.length === 0 && !astcLeak && winLeak.length > 0;
+        else if (plat.includes('mac')) ok = winLeak.length === 0 && names.length > 0;
+        else if (plat.includes('linux')) ok = appleLeak.length === 0 && winLeak.length === 0 && !astcLeak;
         add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', ok ? 'PASS' : 'FAIL',
-          `platform=${plat}, voices=${names.length} (${names.slice(0, 3).join(', ') || '空'}), ${plat.includes('mac') ? 'macOS语音' : 'Apple语音泄露'}=${appleLeak.length}, ${plat.includes('mac') ? 'Metal扩展' : 'Metal扩展泄露'}=${astcLeak}`,
-          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, astcLeak });
+          `platform=${plat}, voices=${names.length} (${names.slice(0, 3).join(', ') || '空'}), ${plat.includes('mac') ? 'macOS语音' : 'Apple语音泄露'}=${appleLeak.length}, ${plat.includes('win') ? 'Windows语音' : 'Win语音泄露'}=${winLeak.length}, ${plat.includes('mac') ? 'Metal扩展' : 'Metal扩展泄露'}=${astcLeak}`,
+          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, winLeak, astcLeak });
       } catch (e) {
         add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', 'WARN', String(e));
       }
@@ -794,10 +799,11 @@
         }
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const leaksMetal = /metal_stdlib/i.test(translated);
-        const ok = plat.includes('mac') ? true : !leaksMetal;
-        add('M12-webgl-debug-shaders', 'WebGL Debug Shaders 无宿主机 Metal 源码泄露', ok ? 'PASS' : 'FAIL',
-          `ext=${Boolean(ext)}, translatedLen=${translated.length}, leaksMetal=${leaksMetal}`,
-          { hasExt: Boolean(ext), len: translated.length, leaksMetal });
+        const leaksHlsl = /\b(SV_Position|cbuffer|dx_Position|RWByteAddressBuffer)\b/i.test(translated);
+        const ok = plat.includes('mac') ? !leaksHlsl : (plat.includes('win') ? !leaksMetal : (!leaksMetal && !leaksHlsl));
+        add('M12-webgl-debug-shaders', 'WebGL Debug Shaders 无宿主机着色器源码泄露', ok ? 'PASS' : 'FAIL',
+          `ext=${Boolean(ext)}, translatedLen=${translated.length}, leaksMetal=${leaksMetal}, leaksHlsl=${leaksHlsl}`,
+          { hasExt: Boolean(ext), len: translated.length, leaksMetal, leaksHlsl });
       } catch (e) {
         add('M12-webgl-debug-shaders', 'WebGL Debug Shaders 无宿主机 Metal 源码泄露', 'FAIL', String(e));
       }

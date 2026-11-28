@@ -26,7 +26,7 @@
           <h1>Fingerprint Studio</h1>
           <div class="version-tag">
             <span class="status-dot ok" id="sidebarKernelDot"></span>
-            <span id="sidebarKernelVer">Chromium 148 · arm64</span>
+            <span id="sidebarKernelVer">Chromium 148</span>
           </div>
         </div>
       </div>
@@ -92,7 +92,7 @@
       <div class="sidebar-footer">
         <div class="kernel-card">
           <div class="kernel-row">
-            <span id="hostCpuLabel">Apple M3 Pro</span>
+            <span id="hostCpuLabel">检测宿主机...</span>
             <span class="mono" id="hostMemUsage" style="color:var(--text-muted);font-weight:500;">0 MB</span>
           </div>
           <div class="kernel-sub" id="kernelPathSub">检测本地内核...</div>
@@ -122,7 +122,7 @@
           <div class="cmd-search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input id="searchInput" type="search" placeholder="搜索名称、Seed、代理、时区..." />
-            <kbd>⌘K</kbd>
+            <kbd id="searchShortcutHint">⌘K</kbd>
           </div>
 
           <div class="latency-control" id="latencyControl" title="代理端到端延迟测速与定时自动刷新">
@@ -439,7 +439,7 @@
               <label class="switch-card">
                 <input type="checkbox" name="lowMemoryMode" />
                 <div>
-                  <strong>省内存多开模式（18 GB Mac 推荐）</strong>
+                  <strong>省内存多开模式（16–18 GB 内存主机推荐）</strong>
                   <small>自动限制渲染进程数与磁盘缓存、关闭后台网络和同步，单实例可降约 30%~45% 内存。</small>
                 </div>
               </label>
@@ -506,8 +506,8 @@
       <form id="settingsForm" style="display:flex;flex-direction:column;">
         <div class="panel-body">
           <label class="field">
-            <span>Chromium 可执行文件路径（留空优先使用本地自编译 arm64 版本）</span>
-            <input name="binaryPath" class="mono" placeholder="自动检测本地自编译 Chromium.app" />
+            <span id="binaryPathLabel">Chromium 可执行文件路径（留空优先使用本地自编译版本）</span>
+            <input name="binaryPath" class="mono" placeholder="自动检测本地自编译内核" />
           </label>
           <div class="form-grid-2">
             <label class="field">

@@ -304,16 +304,39 @@ function renderSystem() {
   const dot = $('#sidebarKernelDot');
   const ver = $('#sidebarKernelVer');
   const sub = $('#kernelPathSub');
+  const isWinHost = host.platform === 'win32';
+  const isMacHost = host.platform === 'darwin';
+  const defaultArch = host.arch || (isWinHost ? 'x64' : 'arm64');
+
+  const kbdHint = $('#searchShortcutHint');
+  if (kbdHint) kbdHint.textContent = isMacHost ? '⌘K' : 'Ctrl+K';
+
+  const binLabel = $('#binaryPathLabel');
+  const binInput = $('#settingsForm [name="binaryPath"]');
+  if (binLabel) {
+    binLabel.textContent = isWinHost
+      ? `Chromium 可执行文件路径（留空优先使用本地自编译 ${defaultArch} chrome.exe）`
+      : isMacHost
+        ? `Chromium 可执行文件路径（留空优先使用本地自编译 ${defaultArch} 版本）`
+        : 'Chromium 可执行文件路径（留空优先使用本地自编译版本）';
+  }
+  if (binInput) {
+    binInput.placeholder = isWinHost
+      ? '自动检测 windows-build\\...\\chrome.exe 或系统安装路径'
+      : isMacHost
+        ? '自动检测本地自编译 Chromium.app'
+        : '自动检测本地自编译 chrome';
+  }
 
   if (bin.found) {
     dot.className = 'status-dot ok';
-    ver.textContent = `Chromium 148 · ${bin.arch || host.arch || 'arm64'}`;
+    ver.textContent = `Chromium 148 · ${bin.arch || defaultArch}`;
     sub.textContent = bin.isLocalBuild ? '本地自编译优化内核就绪' : `系统内核就绪 (${bin.arch || 'local'})`;
     sub.title = bin.path || '';
   } else if (sys.buildStatus?.active) {
     dot.className = 'status-dot warn pulse';
     ver.textContent = '源码编译进行中...';
-    sub.textContent = '正在本地构建 Chromium 148 arm64';
+    sub.textContent = `正在本地构建 Chromium 148 ${defaultArch}`;
     sub.title = '';
   } else {
     dot.className = 'status-dot err';
@@ -322,13 +345,13 @@ function renderSystem() {
     sub.title = '';
   }
 
-  const cpuShort = (host.cpuModel || host.platform || 'Host').replace(/^Apple\s+/i, 'Apple ');
+  const cpuShort = (host.cpuModel || host.platform || 'Host').replace(/^Apple\s+/i, 'Apple ').trim();
   $('#hostCpuLabel').textContent = `${cpuShort} · ${host.totalMemGB || '?'}GB`;
   $('#hostMemUsage').textContent = totalMemMB > 0
     ? (totalMemMB >= 1024 ? `${(totalMemMB / 1024).toFixed(2)} GB` : `${totalMemMB} MB`)
     : '空闲';
 
-  const totalHostMB = (Number(host.totalMemGB) || 18) * 1024;
+  const totalHostMB = (Number(host.totalMemGB) || 16) * 1024;
   const pct = totalMemMB > 0 ? Math.min(100, Math.max(4, Math.round((totalMemMB / totalHostMB) * 100))) : 0;
   $('#ramMeterFill').style.width = `${pct}%`;
 }
@@ -1156,29 +1179,55 @@ function openProfileDrawer(profile = null) {
   const isEdit = Boolean(profile);
   $('#modalTitle').textContent = isEdit ? `编辑环境 · ${profile.name}` : '新建指纹环境';
   const nextColor = PROFILE_PALETTE[state.profiles.length % PROFILE_PALETTE.length];
-  const defaults = profile || {
-    name: '',
-    group: 'macOS',
-    color: nextColor,
-    fingerprint: randomSeed(),
-    platform: 'macos',
-    platformVersion: '27.0.0',
-    brand: 'Chrome',
-    hardwareConcurrency: 12,
-    screenWidth: 1512,
-    screenHeight: 982,
-    deviceScaleFactor: 2,
-    timezone: 'Asia/Shanghai',
-    lang: 'zh-CN',
-    acceptLang: 'zh-CN,zh,en-US,en',
-    startupUrl: state.system?.settings?.defaultStartupUrl || `${location.origin}/audit`,
-    proxyLeakProtection: true,
-    webrtcMode: 'disable_non_proxied_udp',
-    webrtcPublicIp: '',
-    disableSpoofing: [],
-    lowMemoryMode: false,
-    stealthCdp: false,
-  };
+  const hostPlatform = state.system?.host?.platform;
+  const isWinHost = hostPlatform === 'win32';
+  const defaults = profile || (isWinHost
+    ? {
+        name: '',
+        group: 'Windows',
+        color: nextColor,
+        fingerprint: randomSeed(),
+        platform: 'windows',
+        platformVersion: '19.0.0',
+        brand: 'Chrome',
+        hardwareConcurrency: 8,
+        screenWidth: 1920,
+        screenHeight: 1080,
+        deviceScaleFactor: 1,
+        timezone: 'Asia/Shanghai',
+        lang: 'zh-CN',
+        acceptLang: 'zh-CN,zh,en-US,en',
+        startupUrl: state.system?.settings?.defaultStartupUrl || `${location.origin}/audit`,
+        proxyLeakProtection: true,
+        webrtcMode: 'disable_non_proxied_udp',
+        webrtcPublicIp: '',
+        disableSpoofing: [],
+        lowMemoryMode: false,
+        stealthCdp: false,
+      }
+    : {
+        name: '',
+        group: 'macOS',
+        color: nextColor,
+        fingerprint: randomSeed(),
+        platform: 'macos',
+        platformVersion: '27.0.0',
+        brand: 'Chrome',
+        hardwareConcurrency: 12,
+        screenWidth: 1512,
+        screenHeight: 982,
+        deviceScaleFactor: 2,
+        timezone: 'Asia/Shanghai',
+        lang: 'zh-CN',
+        acceptLang: 'zh-CN,zh,en-US,en',
+        startupUrl: state.system?.settings?.defaultStartupUrl || `${location.origin}/audit`,
+        proxyLeakProtection: true,
+        webrtcMode: 'disable_non_proxied_udp',
+        webrtcPublicIp: '',
+        disableSpoofing: [],
+        lowMemoryMode: false,
+        stealthCdp: false,
+      });
 
   for (const key of [
     'id', 'name', 'group', 'color', 'notes', 'fingerprint', 'platform',

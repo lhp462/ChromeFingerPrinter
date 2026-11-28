@@ -1142,6 +1142,11 @@ double AudioContext::baseLatency() const {
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kAudio) &&
       cfg.has_platform_override() && cfg.platform() != cfg.host_platform()) {
+    if (cfg.platform() == "macos") {
+      // Align with Apple Silicon CoreAudio 256/48000 (0.005333...) quantum when
+      // spoofing macOS on a Windows/Linux host.
+      return 256.0 / 48000.0;
+    }
     // Align with standard desktop WASAPI / PipeWire 10ms quantum instead of
     // leaking macOS CoreAudio 256/48000 (0.005333...) hardware latency.
     return 0.01;

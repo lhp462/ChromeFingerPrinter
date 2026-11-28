@@ -121,6 +121,10 @@ void FontCache::Trace(Visitor* visitor) const {
 #if !BUILDFLAG(IS_MAC)
 const FontPlatformData* FontCache::SystemFontPlatformData(
     const FontDescription& font_description) {
+  if (!platform_init_) {
+    platform_init_ = true;
+    PlatformInit();
+  }
   const AtomicString& family = FontCache::SystemFontFamily();
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
     BUILDFLAG(IS_IOS)
@@ -129,8 +133,12 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
 #else
   DCHECK(!family.empty() && family != font_family_names::kSystemUi);
 #endif
-  return GetFontPlatformData(font_description, FontFaceCreationParams(family),
-                             AlternateFontName::kNoAlternate);
+  // Resolve system-ui directly through the platform cache so cross-OS font
+  // isolation on Windows/Linux (e.g. spoofing macOS on Windows) never blocks
+  // the host system UI fallback family and breaks CSS `font-family: system-ui`.
+  return font_platform_data_cache_.GetOrCreateFontPlatformData(
+      this, font_description, FontFaceCreationParams(family),
+      AlternateFontName::kNoAlternate);
 }
 #endif
 
@@ -166,14 +174,16 @@ static const base::flat_set<std::string_view>& GetPlatformFontSet(
       "Copperplate", "Courier", "Courier New", "Didot", "DIN Alternate",
       "DIN Condensed", "Futura", "Galvji", "Garamond", "Geeza Pro", "Geneva",
       "Georgia", "Gill Sans", "Heiti SC", "Heiti TC", "Helvetica",
-      "Helvetica Neue", "Herculanum", "Hiragino Kaku Gothic Pro",
+      "Helvetica Neue", "HelveticaNeue", "Herculanum", "Hiragino Kaku Gothic Pro",
       "Hiragino Kaku Gothic ProN", "Hiragino Maru Gothic ProN",
       "Hiragino Mincho ProN", "Hiragino Sans", "Hiragino Sans GB",
-      "Hoefler Text", "Impact", "Iowan Old Style", "Kaiti SC", "Kaiti TC",
+      "HiraginoSans-W3", "Hoefler Text", "Impact", "Iowan Old Style",
+      "Kaiti SC", "Kaiti TC",
       "Kefa", "Kohinoor Bangla", "Kohinoor Devanagari", "Lucida Grande",
-      "Luminari", "Marion", "Marker Felt", "Menlo", "Monaco", "Noteworthy",
+      "Luminari", "Marion", "Marker Felt", "Menlo", "Menlo-Regular", "Monaco",
+      "Noteworthy",
       "Optima", "Palatino", "Papyrus", "Phosphate", "PingFang HK",
-      "PingFang SC", "PingFang TC", "PT Mono", "PT Sans", "PT Serif",
+      "PingFang SC", "PingFangSC-Regular", "PingFang TC", "PT Mono", "PT Sans", "PT Serif",
       "Rockwell", "Savoye LET", "Seravek", "Skia", "Snell Roundhand",
       "Songti SC", "Songti TC", "STFangsong", "STHeiti", "STKaiti", "STSong",
       "STXihei", "Sukhumvit Set", "Superclarendon", "Symbol", "Tahoma",
@@ -205,6 +215,8 @@ static const char* PickSemanticHostFont(std::string_view requested,
                                         uint64_t hash) {
   std::string lower = base::ToLowerASCII(requested);
   const bool is_mono = lower.find("mono") != std::string::npos ||
+                       lower.find("menlo") != std::string::npos ||
+                       lower.find("monaco") != std::string::npos ||
                        lower.find("console") != std::string::npos ||
                        lower.find("consolas") != std::string::npos ||
                        lower.find("code") != std::string::npos ||
@@ -242,14 +254,18 @@ static const char* PickSemanticHostFont(std::string_view requested,
   static constexpr std::array<const char*, 6> kSans = {
       "Avenir", "Gill Sans", "Optima", "Geneva", "Trebuchet MS", "Verdana"};
 #elif BUILDFLAG(IS_WIN)
-  static constexpr std::array<const char*, 3> kMono = {
-      "Consolas", "Courier New", "Lucida Console"};
+  // Avoid Windows default generic fallbacks (Arial for sans-serif, Consolas /
+  // Courier New for monospace, Times New Roman for serif) and stick to fonts
+  // guaranteed on all Windows 10/11 SKUs so substituted macOS/Linux target
+  // fonts remain measurably distinct from generic baselines during font probes.
+  static constexpr std::array<const char*, 1> kMono = {
+      "Lucida Console"};
   static constexpr std::array<const char*, 4> kSerif = {
-      "Georgia", "Times New Roman", "Cambria", "Palatino Linotype"};
-  static constexpr std::array<const char*, 3> kCjk = {
-      "Microsoft YaHei", "SimSun", "Yu Gothic"};
-  static constexpr std::array<const char*, 5> kSans = {
-      "Segoe UI", "Arial", "Calibri", "Tahoma", "Verdana"};
+      "Georgia", "Cambria", "Palatino Linotype", "Constantia"};
+  static constexpr std::array<const char*, 4> kCjk = {
+      "Microsoft YaHei", "SimSun", "Yu Gothic", "Malgun Gothic"};
+  static constexpr std::array<const char*, 6> kSans = {
+      "Segoe UI", "Calibri", "Tahoma", "Verdana", "Trebuchet MS", "Candara"};
 #else
   static constexpr std::array<const char*, 3> kMono = {
       "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono"};

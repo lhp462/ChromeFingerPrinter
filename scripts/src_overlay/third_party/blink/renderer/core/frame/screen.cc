@@ -105,7 +105,8 @@ unsigned Screen::colorDepth() const {
   }
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (!cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&
-      cfg.has_platform_override() && cfg.platform() != "macos") {
+      cfg.platform() != "macos" &&
+      (cfg.has_platform_override() || cfg.enabled())) {
     return 24u;
   }
   return GetScreenInfo().depth == 0

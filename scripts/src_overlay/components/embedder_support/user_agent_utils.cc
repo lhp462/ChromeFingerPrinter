@@ -295,19 +295,17 @@ blink::UserAgentBrandList ShuffleBrandList(
 }
 
 std::string GetUserAgentPlatform() {
-const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
-  std::string platform_value = base::ToLowerASCII(command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
-
-  // 判断自定义平台
-  if (platform_value == "windows") {
-    return "";
-  } else if (platform_value == "linux") {
-    return "X11; ";
-  } else if (platform_value == "macos") {
-    return "Macintosh; ";
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (cfg.has_platform_override()) {
+    const std::string& platform_value = cfg.platform();
+    if (platform_value == "windows") {
+      return "";
+    } else if (platform_value == "linux") {
+      return "X11; ";
+    } else if (platform_value == "macos") {
+      return "Macintosh; ";
+    }
   }
-}
 #if BUILDFLAG(IS_WIN)
   return "";
 #elif BUILDFLAG(IS_MAC)
@@ -328,18 +326,17 @@ if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
 }
 
 std::string GetUnifiedPlatform() {
-const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
-  std::string platform_value = base::ToLowerASCII(command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
-
-  if (platform_value == "windows") {
-    return "Windows NT 10.0; Win64; x64";
-  } else if (platform_value == "linux") {
-    return "X11; Linux x86_64";
-  } else if (platform_value == "macos") {
-    return "Macintosh; Intel Mac OS X 10_15_7";
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (cfg.has_platform_override()) {
+    const std::string& platform_value = cfg.platform();
+    if (platform_value == "windows") {
+      return "Windows NT 10.0; Win64; x64";
+    } else if (platform_value == "linux") {
+      return "X11; Linux x86_64";
+    } else if (platform_value == "macos") {
+      return "Macintosh; Intel Mac OS X 10_15_7";
+    }
   }
-}
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
   // This constant is only used on Android (desktop) and Linux.
   constexpr char kUnifiedPlatformLinuxX64[] = "X11; Linux x86_64";

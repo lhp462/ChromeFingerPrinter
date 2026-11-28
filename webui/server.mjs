@@ -28,11 +28,31 @@ const USER_DATA_ROOT = path.join(DATA_DIR, 'user-data');
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 17890);
 
-const CANDIDATE_BINARIES = [
-  path.join(STUDIO_ROOT, 'macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium'),
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  path.join(os.homedir(), 'Applications/Chromium.app/Contents/MacOS/Chromium'),
-];
+const IS_WIN = process.platform === 'win32';
+const IS_MAC = process.platform === 'darwin';
+const HOST_FP_PLATFORM = IS_WIN ? 'windows' : (IS_MAC ? 'macos' : 'linux');
+
+const CANDIDATE_BINARIES = IS_WIN
+  ? [
+      path.join(STUDIO_ROOT, 'windows-build/build/src/out/Default/chrome.exe'),
+      path.join(STUDIO_ROOT, 'windows-build/build/src/out/Release/chrome.exe'),
+      path.join(STUDIO_ROOT, 'chrome-win64/chrome.exe'),
+      path.join(STUDIO_ROOT, 'out/Default/chrome.exe'),
+      ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, 'Chromium/Application/chrome.exe')] : []),
+      ...(process.env.ProgramFiles ? [path.join(process.env.ProgramFiles, 'Chromium/Application/chrome.exe')] : []),
+      ...(process.env['ProgramFiles(x86)'] ? [path.join(process.env['ProgramFiles(x86)'], 'Chromium/Application/chrome.exe')] : []),
+    ]
+  : IS_MAC
+    ? [
+        path.join(STUDIO_ROOT, 'macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium'),
+        '/Applications/Chromium.app/Contents/MacOS/Chromium',
+        path.join(os.homedir(), 'Applications/Chromium.app/Contents/MacOS/Chromium'),
+      ]
+    : [
+        path.join(STUDIO_ROOT, 'linux-build/build/src/out/Default/chrome'),
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser',
+      ];
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -182,18 +202,92 @@ async function readJsonFile(filePath, fallback) {
 }
 
 async function writeJsonFile(filePath, data) {
-  const tmp = `${filePath}.${process.pid}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-  await fs.rename(tmp, filePath);
+  const maxAttempts = IS_WIN ? 5 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await fs.rename(tmp, filePath);
+      return;
+    } catch (err) {
+      const retryable = IS_WIN && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES');
+      if (!retryable || attempt === maxAttempts) {
+        if (retryable) {
+          try {
+            await fs.copyFile(tmp, filePath);
+            await fs.unlink(tmp).catch(() => {});
+            return;
+          } catch {}
+        }
+        await fs.unlink(tmp).catch(() => {});
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 40 * attempt));
+    }
+  }
 }
 
-function execFileText(cmd, args) {
+async function removeDirSafe(dirPath) {
+  await fs.rm(dirPath, {
+    recursive: true,
+    force: true,
+    ...(IS_WIN ? { maxRetries: 6, retryDelay: 200 } : {}),
+  });
+}
+
+function isPathInsideDir(childPath, parentDir) {
+  const resolvedChild = path.resolve(childPath);
+  const resolvedParent = path.resolve(parentDir);
+  const rel = IS_WIN
+    ? path.relative(resolvedParent.toLowerCase(), resolvedChild.toLowerCase())
+    : path.relative(resolvedParent, resolvedChild);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function execFileText(cmd, args, timeoutMs = 5000) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: 5000 }, (err, stdout, stderr) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) resolve({ ok: false, output: (stderr || err.message || '').trim() });
       else resolve({ ok: true, output: stdout.trim() });
     });
   });
+}
+
+function runPowerShell(script, timeoutMs = 6000) {
+  const fullScript = `$ProgressPreference = 'SilentlyContinue'\n${script}`;
+  const encoded = Buffer.from(fullScript, 'utf16le').toString('base64');
+  return execFileText(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    timeoutMs
+  );
+}
+
+async function detectPeArch(binPath) {
+  let fh = null;
+  try {
+    fh = await fs.open(binPath, 'r');
+    const dos = Buffer.alloc(64);
+    const r1 = await fh.read(dos, 0, 64, 0);
+    if (r1.bytesRead < 64 || dos[0] !== 0x4d || dos[1] !== 0x5a) {
+      return { arch: os.arch(), fileInfo: 'Windows executable (non-PE or script)' };
+    }
+    const peOffset = dos.readUInt32LE(0x3c);
+    const peHead = Buffer.alloc(6);
+    const r2 = await fh.read(peHead, 0, 6, peOffset);
+    if (r2.bytesRead < 6 || peHead.toString('ascii', 0, 4) !== 'PE\0\0') {
+      return { arch: os.arch(), fileInfo: 'Windows executable' };
+    }
+    const machine = peHead.readUInt16LE(4);
+    if (machine === 0x8664) return { arch: 'x64', fileInfo: 'PE32+ executable (x86-64 / x64) for MS Windows' };
+    if (machine === 0xaa64) return { arch: 'arm64', fileInfo: 'PE32+ executable (ARM64) for MS Windows' };
+    if (machine === 0x014c) return { arch: 'x86', fileInfo: 'PE32 executable (x86 / 32-bit) for MS Windows' };
+    return { arch: `0x${machine.toString(16)}`, fileInfo: `PE executable (machine=0x${machine.toString(16)})` };
+  } catch {
+    return { arch: os.arch(), fileInfo: 'Windows executable' };
+  } finally {
+    if (fh) try { await fh.close(); } catch {}
+  }
 }
 
 async function detectBinary(customPath = '') {
@@ -201,10 +295,22 @@ async function detectBinary(customPath = '') {
   for (const binPath of pathsToCheck) {
     if (!binPath) continue;
     try {
-      await fs.access(binPath, fsSync.constants.X_OK);
+      const stat = await fs.stat(binPath);
+      if (!stat.isFile()) continue;
+      await fs.access(binPath, IS_WIN ? fsSync.constants.F_OK : fsSync.constants.X_OK);
+      const isLocalBuild = isPathInsideDir(binPath, STUDIO_ROOT);
+      if (IS_WIN) {
+        const pe = await detectPeArch(binPath);
+        return {
+          found: true,
+          path: binPath,
+          isLocalBuild,
+          arch: pe.arch,
+          fileInfo: pe.fileInfo,
+        };
+      }
       const fileInfo = await execFileText('file', [binPath]);
-      const isArm64 = fileInfo.output.includes('arm64');
-      const isLocalBuild = binPath.startsWith(STUDIO_ROOT);
+      const isArm64 = fileInfo.output.includes('arm64') || fileInfo.output.includes('aarch64');
       return {
         found: true,
         path: binPath,
@@ -237,62 +343,63 @@ async function getSettings() {
 }
 
 function defaultProfiles() {
-  return [
-    {
-      id: 'macos-m3-primary',
-      name: 'macOS Apple Silicon · 日常工作',
-      group: 'macOS',
-      color: '#3b82f6',
-      notes: '匹配本机 Apple M3 Pro (arm64)，与优化后的 WebGL/WebGPU/屏幕画像完全一致',
-      fingerprint: '1002847361',
-      platform: 'macos',
-      platformVersion: '27.0.0',
-      brand: 'Chrome',
-      brandVersion: '',
-      hardwareConcurrency: 12,
-      screenWidth: 1512,
-      screenHeight: 982,
-      deviceScaleFactor: 2,
-      timezone: 'Asia/Shanghai',
-      lang: 'zh-CN',
-      acceptLang: 'zh-CN,zh,en-US,en',
-      location: '',
-      proxyServer: '',
-      disableSpoofing: [],
-      stealthCdp: false,
-      startupUrl: `http://${HOST}:${PORT}/audit`,
-      customArgs: '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    {
-      id: 'win11-us-west',
-      name: 'Windows 11 · 美西独立环境',
-      group: 'Windows',
-      color: '#10b981',
-      notes: '模拟 Windows 11 + Chrome + 1080p 桌面显示器 + 洛杉矶时区',
-      fingerprint: '2048917324',
-      platform: 'windows',
-      platformVersion: '19.0.0',
-      brand: 'Chrome',
-      brandVersion: '',
-      hardwareConcurrency: 8,
-      screenWidth: 1920,
-      screenHeight: 1080,
-      deviceScaleFactor: 1,
-      timezone: 'America/Los_Angeles',
-      lang: 'en-US',
-      acceptLang: 'en-US,en',
-      location: '34.0522,-118.2437,50',
-      proxyServer: '',
-      disableSpoofing: [],
-      stealthCdp: false,
-      startupUrl: `http://${HOST}:${PORT}/audit`,
-      customArgs: '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-  ];
+  const macPrimary = {
+    id: 'macos-m3-primary',
+    name: 'macOS Apple Silicon · 日常工作',
+    group: 'macOS',
+    color: '#3b82f6',
+    notes: '匹配 Apple M3 Pro (arm64)，与优化后的 WebGL/WebGPU/屏幕画像完全一致',
+    fingerprint: '1002847361',
+    platform: 'macos',
+    platformVersion: '27.0.0',
+    brand: 'Chrome',
+    brandVersion: '',
+    hardwareConcurrency: 12,
+    screenWidth: 1512,
+    screenHeight: 982,
+    deviceScaleFactor: 2,
+    timezone: 'Asia/Shanghai',
+    lang: 'zh-CN',
+    acceptLang: 'zh-CN,zh,en-US,en',
+    location: '',
+    proxyServer: '',
+    disableSpoofing: [],
+    stealthCdp: false,
+    startupUrl: `http://${HOST}:${PORT}/audit`,
+    customArgs: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const winUsWest = {
+    id: 'win11-us-west',
+    name: IS_WIN ? 'Windows 11 · 日常默认环境' : 'Windows 11 · 美西独立环境',
+    group: 'Windows',
+    color: '#10b981',
+    notes: IS_WIN
+      ? '匹配 Windows 11 + Chrome + 1080p 桌面显示器，适合 Windows 宿主机原生运行'
+      : '模拟 Windows 11 + Chrome + 1080p 桌面显示器 + 洛杉矶时区',
+    fingerprint: '2048917324',
+    platform: 'windows',
+    platformVersion: '19.0.0',
+    brand: 'Chrome',
+    brandVersion: '',
+    hardwareConcurrency: 8,
+    screenWidth: 1920,
+    screenHeight: 1080,
+    deviceScaleFactor: 1,
+    timezone: IS_WIN ? 'Asia/Shanghai' : 'America/Los_Angeles',
+    lang: IS_WIN ? 'zh-CN' : 'en-US',
+    acceptLang: IS_WIN ? 'zh-CN,zh,en-US,en' : 'en-US,en',
+    location: IS_WIN ? '' : '34.0522,-118.2437,50',
+    proxyServer: '',
+    disableSpoofing: [],
+    stealthCdp: false,
+    startupUrl: `http://${HOST}:${PORT}/audit`,
+    customArgs: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  return IS_WIN ? [winUsWest, macPrimary] : [macPrimary, winUsWest];
 }
 
 async function getProfiles() {
@@ -311,7 +418,7 @@ function sanitizeProfile(input, existing = null) {
   const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
   const platform = ['macos', 'windows', 'linux'].includes(String(input.platform || '').toLowerCase())
     ? String(input.platform).toLowerCase()
-    : 'macos';
+    : HOST_FP_PLATFORM;
   const disableSpoofing = Array.isArray(input.disableSpoofing)
     ? [...new Set(input.disableSpoofing.map((s) => String(s).trim().toLowerCase()).filter(Boolean))]
     : [];
@@ -439,9 +546,10 @@ async function syncProfileChromeBranding(userDataDir, profile, slotNumber = 0) {
   await writeJsonFile(localStatePath, localState);
 }
 
-function focusProcessByPid(pid) {
-  if (!pid || os.platform() !== 'darwin') return Promise.resolve({ ok: false, reason: 'unsupported' });
-  const jxa = `
+async function focusProcessByPid(pid) {
+  if (!pid) return { ok: false, reason: 'invalid_pid' };
+  if (IS_MAC) {
+    const jxa = `
 ObjC.import("AppKit");
 function run(argv) {
   var pid = parseInt(argv[0], 10);
@@ -451,12 +559,56 @@ function run(argv) {
   return ok ? "OK" : "FAILED";
 }
 `;
-  return new Promise((resolve) => {
-    execFile('osascript', ['-l', 'JavaScript', '-e', jxa, String(pid)], { timeout: 3000 }, (err, stdout) => {
-      const out = (stdout || '').trim();
-      resolve({ ok: !err && out === 'OK', output: out });
+    return new Promise((resolve) => {
+      execFile('osascript', ['-l', 'JavaScript', '-e', jxa, String(pid)], { timeout: 3000 }, (err, stdout) => {
+        const out = (stdout || '').trim();
+        resolve({ ok: !err && out === 'OK', output: out });
+      });
     });
-  });
+  }
+  if (IS_WIN) {
+    const targetPid = Number(pid);
+    if (!Number.isInteger(targetPid) || targetPid <= 0) {
+      return { ok: false, reason: 'invalid_pid' };
+    }
+    const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinFocusHelper {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+  public static bool FocusPid(uint targetPid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd)) return true;
+      uint p;
+      GetWindowThreadProcessId(hWnd, out p);
+      if (p == targetPid) { found = hWnd; return false; }
+      return true;
+    }, IntPtr.Zero);
+    if (found == IntPtr.Zero) return false;
+    if (IsIconic(found)) ShowWindow(found, 9);
+    BringWindowToTop(found);
+    SwitchToThisWindow(found, true);
+    SetForegroundWindow(found);
+    return true;
+  }
+}
+"@
+if ([WinFocusHelper]::FocusPid(${targetPid})) { Write-Output "OK" } else { Write-Output "NOT_FOUND" }
+`;
+    const res = await runPowerShell(ps, 4000);
+    return { ok: res.ok && res.output === 'OK', output: res.output };
+  }
+  return { ok: false, reason: 'unsupported' };
 }
 
 async function sendCdpCommand(wsUrl, method, params = {}) {
@@ -570,7 +722,7 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
     `--user-data-dir=${userDataDir}`,
     `--remote-debugging-port=${cdpPort}`,
     `--window-name=${windowLabel}`,
-    '--use-mock-keychain',
+    ...(IS_MAC ? ['--use-mock-keychain'] : []),
     '--no-first-run',
     '--no-default-browser-check',
   ];
@@ -778,7 +930,7 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
   });
 
   const childEnv = { ...process.env };
-  if (profile.lang) {
+  if (profile.lang && !IS_WIN) {
     const posixLocale = `${profile.lang.replace(/-/g, '_')}.UTF-8`;
     childEnv.LANG = posixLocale;
     childEnv.LC_ALL = posixLocale;
@@ -787,6 +939,7 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
   const proc = spawn(binary.path, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
+    windowsHide: true,
     env: childEnv,
   });
   proc.unref();
@@ -843,10 +996,60 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
   return entry;
 }
 
+async function tryGracefulCdpClose(cdpPort) {
+  if (!cdpPort) return false;
+  try {
+    const verRes = await fetch(`http://127.0.0.1:${cdpPort}/json/version`, {
+      signal: AbortSignal.timeout(1200),
+    });
+    if (!verRes.ok) return false;
+    const ver = await verRes.json();
+    if (!ver.webSocketDebuggerUrl) return false;
+    await sendCdpCommand(ver.webSocketDebuggerUrl, 'Browser.close', {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function forceKillPidTree(pid) {
+  if (!pid) return;
+  if (IS_WIN) {
+    await execFileText('taskkill', ['/PID', String(pid), '/T', '/F'], 4000);
+    return;
+  }
+  try { process.kill(pid, 'SIGKILL'); } catch {}
+}
+
 async function stopProfile(profileId) {
   const inst = runningInstances.get(profileId);
   if (!inst) return false;
   try {
+    if (IS_WIN) {
+      // On Windows, SIGTERM is a hard TerminateProcess; prefer CDP Browser.close
+      // so Chromium flushes cookies/Preferences cleanly without crash-restore dialogs.
+      const closedGracefully = await tryGracefulCdpClose(inst.cdpPort);
+      if (!closedGracefully && inst.pid) {
+        await execFileText('taskkill', ['/PID', String(inst.pid), '/T'], 3000);
+      }
+      setTimeout(async () => {
+        if (runningInstances.has(profileId)) {
+          if (inst.pid && isPidAlive(inst.pid)) {
+            await forceKillPidTree(inst.pid);
+          }
+          if (inst.reattached || !isPidAlive(inst.pid)) {
+            if (inst.relay) {
+              inst.relay.close();
+              inst.relay = null;
+            }
+            runningInstances.delete(profileId);
+            broadcastEvent('status', { profileId, running: false });
+          }
+        }
+      }, 3000);
+      return true;
+    }
+
     if (inst.proc && !inst.reattached) {
       inst.proc.kill('SIGTERM');
     } else if (inst.pid) {
@@ -883,25 +1086,57 @@ function isPidAlive(pid) {
   }
 }
 
+function extractUserDataDirFromCmd(cmd) {
+  const m = cmd.match(/--user-data-dir=(?:"([^"]+)"|'([^']+)'|([^\s]+))/);
+  return m ? (m[1] || m[2] || m[3] || '') : '';
+}
+
 async function reattachRunningInstances() {
-  const res = await execFileText('ps', ['-ax', '-o', 'pid=,command=']);
-  if (!res.ok || !res.output) return;
   const profiles = await getProfiles();
   const profileMap = new Map(profiles.map((p, idx) => [p.id, { profile: p, slotNumber: idx + 1 }]));
-  for (const line of res.output.split('\n')) {
-    const m = /^\s*(\d+)\s+(.+)$/.exec(line);
-    if (!m) continue;
-    const pid = Number(m[1]);
-    const cmd = m[2];
-    if (!cmd.includes(USER_DATA_ROOT) || cmd.includes('--type=')) continue;
-    const dirMatch = cmd.match(/--user-data-dir=([^\s]+)/);
+  /** @type {Array<{ pid: number, cmd: string }>} */
+  const candidates = [];
+
+  if (IS_WIN) {
+    const ps = `
+$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -and $_.CommandLine -like '*--user-data-dir=*' -and $_.CommandLine -notlike '*--type=*' } |
+  Select-Object ProcessId, CommandLine
+if ($procs) { ConvertTo-Json -InputObject @($procs) -Compress } else { '[]' }
+`;
+    const res = await runPowerShell(ps, 6000);
+    if (res.ok && res.output) {
+      try {
+        const list = JSON.parse(res.output);
+        for (const item of Array.isArray(list) ? list : [list]) {
+          if (item?.ProcessId && item?.CommandLine) {
+            candidates.push({ pid: Number(item.ProcessId), cmd: String(item.CommandLine) });
+          }
+        }
+      } catch {}
+    }
+  } else {
+    const res = await execFileText('ps', ['-ax', '-o', 'pid=,command=']);
+    if (res.ok && res.output) {
+      for (const line of res.output.split('\n')) {
+        const m = /^\s*(\d+)\s+(.+)$/.exec(line);
+        if (!m) continue;
+        candidates.push({ pid: Number(m[1]), cmd: m[2] });
+      }
+    }
+  }
+
+  for (const { pid, cmd } of candidates) {
+    if (cmd.includes('--type=')) continue;
+    const rawDir = extractUserDataDirFromCmd(cmd);
+    if (!rawDir || !isPathInsideDir(rawDir, USER_DATA_ROOT)) continue;
     const portMatch = cmd.match(/--remote-debugging-port=(\d+)/);
-    if (!dirMatch || !portMatch) continue;
-    const profileId = path.basename(dirMatch[1]);
+    if (!portMatch) continue;
+    const profileId = path.basename(rawDir);
     if (!profileMap.has(profileId) || runningInstances.has(profileId)) continue;
     const { profile, slotNumber } = profileMap.get(profileId);
     const cdpPort = Number(portMatch[1]);
-    const webrtcMatch = cmd.match(/--fingerprint-webrtc-ip=([^\s]+)/);
+    const webrtcMatch = cmd.match(/--fingerprint-webrtc-ip=([^\s"]+)/);
     runningInstances.set(profileId, {
       proc: null,
       pid,
@@ -919,26 +1154,64 @@ async function reattachRunningInstances() {
 }
 
 let metricsCache = { ts: 0, map: new Map() };
+let prevWinProcCpu = { ts: 0, samples: new Map() };
 async function collectProcessTreeMetrics() {
   if (runningInstances.size === 0) return new Map();
   const now = Date.now();
   if (now - metricsCache.ts < 3000) return metricsCache.map;
-  const res = await execFileText('ps', ['-ax', '-o', 'pid=,ppid=,rss=,%cpu=']);
   const byPpid = new Map();
   const selfInfo = new Map();
-  if (res.ok && res.output) {
-    for (const line of res.output.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)/.exec(line);
-      if (!m) continue;
-      const pid = Number(m[1]);
-      const ppid = Number(m[2]);
-      const rssKb = Number(m[3]);
-      const cpu = Number(m[4]);
-      selfInfo.set(pid, { rssKb, cpu });
-      if (!byPpid.has(ppid)) byPpid.set(ppid, []);
-      byPpid.get(ppid).push(pid);
+
+  if (IS_WIN) {
+    const ps = `
+$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Select-Object ProcessId, ParentProcessId, WorkingSetSize, KernelModeTime, UserModeTime
+if ($procs) { ConvertTo-Json -InputObject @($procs) -Compress } else { '[]' }
+`;
+    const res = await runPowerShell(ps, 6000);
+    const nextCpuSamples = new Map();
+    const elapsedMs = prevWinProcCpu.ts > 0 ? Math.max(250, now - prevWinProcCpu.ts) : 0;
+    if (res.ok && res.output) {
+      try {
+        const list = JSON.parse(res.output);
+        for (const p of Array.isArray(list) ? list : [list]) {
+          const pid = Number(p?.ProcessId);
+          const ppid = Number(p?.ParentProcessId);
+          if (!Number.isFinite(pid)) continue;
+          const rssKb = Math.round(Number(p?.WorkingSetSize || 0) / 1024);
+          // KernelModeTime & UserModeTime are in 100-nanosecond intervals (1e4 per ms).
+          const totalTicks100ns = Number(p?.KernelModeTime || 0) + Number(p?.UserModeTime || 0);
+          nextCpuSamples.set(pid, totalTicks100ns);
+          let cpu = 0;
+          if (elapsedMs > 0 && prevWinProcCpu.samples.has(pid)) {
+            const deltaTicks = Math.max(0, totalTicks100ns - prevWinProcCpu.samples.get(pid));
+            const deltaMs = deltaTicks / 10000;
+            cpu = (deltaMs / elapsedMs) * 100;
+          }
+          selfInfo.set(pid, { rssKb, cpu });
+          if (!byPpid.has(ppid)) byPpid.set(ppid, []);
+          byPpid.get(ppid).push(pid);
+        }
+        prevWinProcCpu = { ts: now, samples: nextCpuSamples };
+      } catch {}
+    }
+  } else {
+    const res = await execFileText('ps', ['-ax', '-o', 'pid=,ppid=,rss=,%cpu=']);
+    if (res.ok && res.output) {
+      for (const line of res.output.split('\n')) {
+        const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)/.exec(line);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const ppid = Number(m[2]);
+        const rssKb = Number(m[3]);
+        const cpu = Number(m[4]);
+        selfInfo.set(pid, { rssKb, cpu });
+        if (!byPpid.has(ppid)) byPpid.set(ppid, []);
+        byPpid.get(ppid).push(pid);
+      }
     }
   }
+
   const result = new Map();
   for (const [profileId, inst] of runningInstances) {
     let totalRssKb = 0;
@@ -968,7 +1241,7 @@ async function collectProcessTreeMetrics() {
 }
 
 async function getPrimaryScreenBounds() {
-  if (os.platform() === 'darwin') {
+  if (IS_MAC) {
     const jxa = `
 ObjC.import("AppKit");
 function run() {
@@ -990,6 +1263,40 @@ function run() {
         return { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
       }
     }
+  } else if (IS_WIN) {
+    const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinWorkArea {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out RECT pvParam, uint fWinIni);
+  [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  public static string GetDipWorkArea() {
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+    RECT r;
+    if (!SystemParametersInfo(0x0030, 0, out r, 0)) return "0,0,1440,860";
+    double scale = 1.0;
+    try { uint dpi = GetDpiForSystem(); if (dpi >= 96) scale = dpi / 96.0; } catch {}
+    int x = (int)Math.Round(r.Left / scale);
+    int y = (int)Math.Round(r.Top / scale);
+    int w = (int)Math.Round((r.Right - r.Left) / scale);
+    int h = (int)Math.Round((r.Bottom - r.Top) / scale);
+    return x + "," + y + "," + w + "," + h;
+  }
+}
+"@
+[WinWorkArea]::GetDipWorkArea()
+`;
+    const res = await runPowerShell(ps, 4000);
+    if (res.ok) {
+      const parts = res.output.split(',').map(Number);
+      if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 200) {
+        return { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
+      }
+    }
+    return { x: 0, y: 0, width: 1440, height: 860 };
   }
   return { x: 0, y: 28, width: 1440, height: 870 };
 }
@@ -1154,7 +1461,10 @@ async function serveStatic(res, relPath) {
 async function getSystemInfo() {
   const settings = await getSettings();
   const binary = await detectBinary(settings.binaryPath);
-  const buildLogPath = path.join(STUDIO_ROOT, 'macos-build/build.log');
+  const buildLogPath = path.join(
+    STUDIO_ROOT,
+    IS_WIN ? 'windows-build/build.log' : (IS_MAC ? 'macos-build/build.log' : 'linux-build/build.log')
+  );
   const buildStatus = await readTailLines(buildLogPath, 4096, 6);
   return {
     host: {
@@ -1409,7 +1719,7 @@ const server = http.createServer(async (req, res) => {
         for (const p of profiles) {
           if (idSet.has(p.id)) {
             if (runningInstances.has(p.id)) await stopProfile(p.id);
-            await fs.rm(path.join(USER_DATA_ROOT, p.id), { recursive: true, force: true }).catch(() => {});
+            await removeDirSafe(path.join(USER_DATA_ROOT, p.id)).catch(() => {});
             count++;
           } else {
             kept.push(p);
@@ -1524,7 +1834,7 @@ const server = http.createServer(async (req, res) => {
         profiles.splice(idx, 1);
         await writeJsonFile(PROFILES_FILE, profiles);
         if (urlObj.searchParams.get('wipeData') === '1') {
-          await fs.rm(path.join(USER_DATA_ROOT, id), { recursive: true, force: true });
+          await removeDirSafe(path.join(USER_DATA_ROOT, id));
         }
         return sendJson(res, 200, { ok: true });
       }
@@ -1618,7 +1928,7 @@ const server = http.createServer(async (req, res) => {
         if (runningInstances.has(id)) {
           return sendJson(res, 409, { error: '请先停止运行中的浏览器实例再清理目录' });
         }
-        await fs.rm(path.join(USER_DATA_ROOT, id), { recursive: true, force: true });
+        await removeDirSafe(path.join(USER_DATA_ROOT, id));
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1626,9 +1936,14 @@ const server = http.createServer(async (req, res) => {
         const settings = await getSettings();
         const binary = await detectBinary(settings.binaryPath);
         const args = buildLaunchArgs(profile, settings.baseCdpPort || 19222, '', slotNumber);
-        const escaped = [binary.path, ...args]
-          .map((a) => (/^[a-zA-Z0-9_./:=,-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`))
-          .join(' \\\n  ');
+        const escaped = IS_WIN
+          ? [
+              `& "${binary.path.replace(/"/g, '`"')}"`,
+              ...args.map((a) => (/^[a-zA-Z0-9_./:=,\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '`"')}"`)),
+            ].join(' `\n  ')
+          : [binary.path, ...args]
+              .map((a) => (/^[a-zA-Z0-9_./:=,-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`))
+              .join(' \\\n  ');
         return sendJson(res, 200, { command: escaped, args });
       }
     }

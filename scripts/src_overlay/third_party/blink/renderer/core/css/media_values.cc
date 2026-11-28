@@ -217,7 +217,8 @@ bool MediaValues::CalculateDeviceSupportsHDR(LocalFrame* frame) {
   DCHECK(frame->GetPage());
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (!cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&
-      cfg.has_platform_override() && cfg.platform() != "macos") {
+      cfg.platform() != "macos" &&
+      (cfg.has_platform_override() || cfg.enabled())) {
     return false;
   }
   return frame->GetPage()
@@ -231,7 +232,8 @@ int MediaValues::CalculateColorBitsPerComponent(LocalFrame* frame) {
   DCHECK(frame->GetPage());
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (!cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&
-      cfg.has_platform_override() && cfg.platform() != "macos") {
+      cfg.platform() != "macos" &&
+      (cfg.has_platform_override() || cfg.enabled())) {
     return 8;
   }
   const display::ScreenInfo& screen_info =
@@ -419,9 +421,14 @@ ColorSpaceGamut MediaValues::CalculateColorGamut(LocalFrame* frame) {
     return *override_value;
   }
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
-  if (!cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&
-      cfg.has_platform_override() && cfg.platform() != "macos") {
-    return ColorSpaceGamut::SRGB;
+  if (!cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen)) {
+    if (cfg.platform() != "macos" &&
+        (cfg.has_platform_override() || cfg.enabled())) {
+      return ColorSpaceGamut::SRGB;
+    }
+    if (cfg.platform() == "macos" && cfg.host_platform() != "macos") {
+      return ColorSpaceGamut::P3;
+    }
   }
   return color_space_utilities::GetColorSpaceGamut(
       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame));

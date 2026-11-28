@@ -141,6 +141,20 @@ GPUAdapter::GPUAdapter(
   subgroup_max_size_ = info.subgroupMaxSize;
   power_preference_ = powerProperties.powerPreference;
 
+  {
+    const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+    if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kWebGpu) &&
+        !cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kGpu) &&
+        cfg.platform() == "macos" && cfg.host_platform() != "macos") {
+      // Prevent Windows/Linux D3D12/Vulkan host metadata and subgroup bounds
+      // from leaking when spoofing Apple Silicon Metal.
+      d3d_shader_model_ = 0;
+      vk_driver_version_ = 0;
+      subgroup_min_size_ = 4;
+      subgroup_max_size_ = 32;
+    }
+  }
+
   features_ = MakeFeatureNameSet(GetHandle());
 
   GPUSupportedLimits::ComboLimits limits;

@@ -290,11 +290,13 @@ FingerprintConfig::FingerprintConfig() {
   }
 
   stealth_cdp_ = cmd->HasSwitch(switches::kStealthCdp);
-#if !BUILDFLAG(IS_WIN)
   if (stealth_cdp_) {
+#if BUILDFLAG(IS_WIN)
+    _putenv_s("FP_STEALTH_CDP", "1");
+#else
     setenv("FP_STEALTH_CDP", "1", 1);
-  }
 #endif
+  }
 }
 
 }  // namespace fingerprint

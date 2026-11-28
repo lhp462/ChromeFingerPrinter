@@ -1,5 +1,8 @@
-# Local Chromium source checkout, build output, and upstream clones
+# Local Chromium source checkout, build output, downloaded portable binaries, and upstream clones
 macos-build/
+windows-build/
+linux-build/
+chrome-win64/
 
 # Runtime WebUI data (contains local profiles, proxy credentials, settings, and Chromium user-data dirs)
 webui/data/

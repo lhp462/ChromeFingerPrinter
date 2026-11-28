@@ -2,13 +2,31 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BIN =
-  process.env.CHROMIUM_BIN ||
-  path.resolve(__dirname, '../macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium');
+const IS_WIN = process.platform === 'win32';
+const IS_MAC = process.platform === 'darwin';
+const DEFAULT_BIN = IS_WIN
+  ? path.resolve(__dirname, '../windows-build/build/src/out/Default/chrome.exe')
+  : IS_MAC
+    ? path.resolve(__dirname, '../macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium')
+    : path.resolve(__dirname, '../linux-build/build/src/out/Default/chrome');
+const BIN = process.env.CHROMIUM_BIN || DEFAULT_BIN;
+
+async function killProcessTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (IS_WIN && child.pid) {
+    await new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => resolve());
+    });
+    return;
+  }
+  try { child.kill('SIGTERM'); } catch {}
+  await new Promise((r) => setTimeout(r, 350));
+  try { child.kill('SIGKILL'); } catch {}
+}
 
 const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect Audit</title><body><script>
 (async () => {
@@ -601,14 +619,14 @@ async function runRedTeam(name, extraArgs, { attachCdp = false } = {}) {
     '--headless=new',
     '--no-first-run',
     '--no-default-browser-check',
-    '--use-mock-keychain',
-    '--password-store=basic',
+    ...(IS_MAC ? ['--use-mock-keychain'] : []),
+    ...(!IS_WIN ? ['--password-store=basic'] : []),
     ...(attachCdp ? [`--remote-debugging-port=${cdpPort}`] : []),
     ...extraArgs,
     `http://127.0.0.1:${port}/`,
   ];
 
-  const child = spawn(BIN, args, { stdio: 'ignore' });
+  const child = spawn(BIN, args, { stdio: 'ignore', windowsHide: true });
   let ws = null;
   if (attachCdp) {
     ws = await attachCdpAndEnableRuntime(cdpPort);
@@ -616,17 +634,19 @@ async function runRedTeam(name, extraArgs, { attachCdp = false } = {}) {
 
   await Promise.race([donePromise, new Promise(r => setTimeout(r, 18000))]);
   try { ws?.close(); } catch {}
-  child.kill('SIGTERM');
-  await new Promise(r => setTimeout(r, 350));
-  try { child.kill('SIGKILL'); } catch {}
+  await killProcessTree(child);
   server.close();
-  await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
+  await fs.rm(userDataDir, { recursive: true, force: true, ...(IS_WIN ? { maxRetries: 6, retryDelay: 200 } : {}) }).catch(() => {});
 
   console.log(`\n==================== ${name} ====================`);
   console.log(JSON.stringify({ navHeaders, report }, null, 2));
 }
 
-await runRedTeam('1) Windows 11 Spoof + Mode 3 WebRTC + Live CDP (default stealth)', [
+await runRedTeam(
+  IS_WIN
+    ? '1) Windows 11 Native + Mode 3 WebRTC + Live CDP (default stealth)'
+    : '1) Windows 11 Spoof + Mode 3 WebRTC + Live CDP (default stealth)',
+  [
   '--fingerprint=2048917324',
   '--fingerprint-platform=windows',
   '--fingerprint-platform-version=19.0.0',
@@ -642,7 +662,11 @@ await runRedTeam('1) Windows 11 Spoof + Mode 3 WebRTC + Live CDP (default stealt
   '--fingerprint-webrtc-ip=198.51.100.42',
 ], { attachCdp: true });
 
-await runRedTeam('2) macOS Native + Live CDP + --stealth-cdp', [
+await runRedTeam(
+  IS_WIN
+    ? '2) macOS Spoofed on Windows + Live CDP + --stealth-cdp'
+    : '2) macOS Native + Live CDP + --stealth-cdp',
+  [
   '--fingerprint=1002847361',
   '--fingerprint-platform=macos',
   '--fingerprint-platform-version=27.0.0',

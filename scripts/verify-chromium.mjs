@@ -4,27 +4,49 @@
  * Launches the compiled Chromium against the local WebUI /audit endpoint across multiple
  * configurations and verifies all audited fixes end-to-end.
  */
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const IS_WIN = process.platform === 'win32';
+const IS_MAC = process.platform === 'darwin';
 const WEBUI_BASE = process.env.WEBUI_BASE || 'http://127.0.0.1:17890';
-const CHROMIUM_BIN =
-  process.env.CHROMIUM_BIN ||
-  path.resolve(__dirname, '../macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium');
+const DEFAULT_BIN = IS_WIN
+  ? path.resolve(__dirname, '../windows-build/build/src/out/Default/chrome.exe')
+  : IS_MAC
+    ? path.resolve(__dirname, '../macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium')
+    : path.resolve(__dirname, '../linux-build/build/src/out/Default/chrome');
+const CHROMIUM_BIN = process.env.CHROMIUM_BIN || DEFAULT_BIN;
+
+async function killProcessTree(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  if (IS_WIN && proc.pid) {
+    await new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => resolve());
+    });
+    return;
+  }
+  try { proc.kill('SIGTERM'); } catch {}
+  await new Promise((r) => setTimeout(r, 400));
+  try { proc.kill('SIGKILL'); } catch {}
+}
 
 const SCENARIOS = [
   {
-    id: 'verify-macos-default',
-    label: 'macOS Default (no --fingerprint-platform -> must default to Apple Metal, NOT Windows D3D11)',
+    id: IS_WIN ? 'verify-windows-default' : 'verify-macos-default',
+    label: IS_WIN
+      ? 'Windows Default (no --fingerprint-platform -> must default to Windows D3D11)'
+      : 'macOS Default (no --fingerprint-platform -> must default to Apple Metal, NOT Windows D3D11)',
     extraArgs: ['--fingerprint=1002', '--fingerprint-brand=Chrome'],
   },
   {
     id: 'verify-macos-custom-screen',
-    label: 'macOS Explicit + Custom Screen/DPR + Timezone + Negative Seed Safety',
+    label: IS_WIN
+      ? 'macOS Spoofed on Windows + Custom Screen/DPR + Timezone + Negative Seed Safety'
+      : 'macOS Explicit + Custom Screen/DPR + Timezone + Negative Seed Safety',
     extraArgs: [
       '--fingerprint=-424242',
       '--fingerprint-platform=macOS',
@@ -39,7 +61,9 @@ const SCENARIOS = [
   },
   {
     id: 'verify-windows-spoof',
-    label: 'Windows 11 Spoofed on Apple Silicon Mac (non-numeric seed crash safety + Edge brand)',
+    label: IS_WIN
+      ? 'Windows 11 Explicit (non-numeric seed crash safety + Edge brand + custom screen)'
+      : 'Windows 11 Spoofed on Apple Silicon Mac (non-numeric seed crash safety + Edge brand)',
     extraArgs: [
       '--fingerprint=my-custom-seed-abc',
       '--fingerprint-platform=Windows',
@@ -61,7 +85,7 @@ async function runScenario(sc) {
   const url = `${WEBUI_BASE}/audit?profileId=${encodeURIComponent(sc.id)}`;
   const args = [
     `--user-data-dir=${userDataDir}`,
-    '--use-mock-keychain',
+    ...(IS_MAC ? ['--use-mock-keychain'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--headless=new',
@@ -72,7 +96,7 @@ async function runScenario(sc) {
 
   console.log(`\n=== [${sc.id}] ${sc.label} ===`);
   const beforeTs = Date.now();
-  const proc = spawn(CHROMIUM_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(CHROMIUM_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let stderrTail = '';
   proc.stderr.on('data', (d) => {
     stderrTail = (stderrTail + d.toString('utf8')).slice(-2000);
@@ -93,10 +117,8 @@ async function runScenario(sc) {
     if (proc.exitCode !== null) break;
   }
 
-  try { proc.kill('SIGTERM'); } catch {}
-  await new Promise((r) => setTimeout(r, 400));
-  try { proc.kill('SIGKILL'); } catch {}
-  await fs.rm(userDataDir, { recursive: true, force: true });
+  await killProcessTree(proc);
+  await fs.rm(userDataDir, { recursive: true, force: true, ...(IS_WIN ? { maxRetries: 6, retryDelay: 200 } : {}) }).catch(() => {});
 
   if (!report) {
     console.error(`FAILED: No audit report received within timeout. stderr:\n${stderrTail}`);

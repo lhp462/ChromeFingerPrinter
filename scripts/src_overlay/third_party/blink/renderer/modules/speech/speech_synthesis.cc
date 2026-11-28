@@ -120,6 +120,30 @@ void PopulateSpoofedVoices(
       out_list.push_back(
           MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
     }
+  } else if (platform == "macos") {
+    static constexpr SpoofVoiceSpec kMacVoices[] = {
+        {"Samantha", "en-US", true},
+        {"Alex", "en-US", true},
+        {"Daniel", "en-GB", true},
+        {"Karen", "en-AU", true},
+        {"Moira", "en-IE", true},
+        {"Tingting", "zh-CN", true},
+        {"Meijia", "zh-TW", true},
+        {"Sinji", "zh-HK", true},
+        {"Kyoko", "ja-JP", true},
+        {"Yuna", "ko-KR", true},
+        {"Anna", "de-DE", true},
+        {"Thomas", "fr-FR", true},
+    };
+    bool first = true;
+    for (const auto& v : kMacVoices) {
+      auto mojom_voice = mojom::blink::SpeechSynthesisVoice::New(
+          String::FromUtf8(v.name), String::FromUtf8(v.name),
+          String::FromUtf8(v.lang), v.is_local, first);
+      first = false;
+      out_list.push_back(
+          MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
+    }
   }
   // For "linux", real Chromium without speech-dispatcher exposes an empty list.
 }
@@ -145,7 +169,8 @@ void SpeechSynthesis::OnSetVoiceList(
 const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (cfg.has_platform_override() && cfg.platform() != cfg.host_platform()) {
-    if (voice_list_.empty() && cfg.platform() == "windows") {
+    if (voice_list_.empty() &&
+        (cfg.platform() == "windows" || cfg.platform() == "macos")) {
       PopulateSpoofedVoices(cfg.platform(), voice_list_);
     } else if (cfg.platform() == "linux") {
       voice_list_.clear();

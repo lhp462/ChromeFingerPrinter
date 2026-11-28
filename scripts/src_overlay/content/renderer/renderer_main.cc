@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 
+#include <cstdlib>
 #include <optional>
 #include <utility>
 
@@ -169,6 +170,16 @@ int RendererMain(MainFunctionParams parameters) {
     if (!locale.empty()) {
       base::i18n::SetICUDefaultLocale(locale);
     }
+  }
+
+  // Propagate --stealth-cdp to the process environment before V8 Inspector
+  // initializes its static cache (works on both Windows CRT and POSIX).
+  if (command_line.HasSwitch("stealth-cdp")) {
+#if BUILDFLAG(IS_WIN)
+    _putenv_s("FP_STEALTH_CDP", "1");
+#else
+    setenv("FP_STEALTH_CDP", "1", 1);
+#endif
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
