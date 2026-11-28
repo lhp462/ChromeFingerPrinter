@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fingerprint Studio · 指纹浏览器管理台</title>
+  <script>document.documentElement.dataset.theme = localStorage.getItem('fp_theme') || 'dark';</script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="workspace">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a9 9 0 0 0-9 9c0 3.6 1.5 6.8 4 9"/>
+            <path d="M12 6a5 5 0 0 0-5 5c0 2.5 1 4.8 2.8 6.4"/>
+            <path d="M12 10a1 1 0 0 0-1 1c0 1.8.8 3.6 2.1 5"/>
+            <path d="M16 11a4 4 0 0 0-4-4"/>
+            <path d="M21 11a9 9 0 0 0-9-9"/>
+            <path d="M17.2 17.5c1.1-1.7 1.8-4 1.8-6.5"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <h1>Fingerprint Studio</h1>
+          <div class="version-tag">
+            <span class="status-dot ok" id="sidebarKernelDot"></span>
+            <span id="sidebarKernelVer">Chromium 148 · arm64</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <div>
+          <div class="nav-section-label">工作区</div>
+          <div class="nav-list" id="primaryNav">
+            <button class="nav-item active" data-nav="ALL">
+              <span class="nav-item-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                <span>全部环境</span>
+              </span>
+              <span class="nav-count" id="navCountAll">0</span>
+            </button>
+            <button class="nav-item" data-nav="RUNNING">
+              <span class="nav-item-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>
+                <span>运行中实例</span>
+              </span>
+              <span class="nav-count live" id="navCountRun">0</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-section-label">分组</div>
+          <div class="nav-list" id="groupNavList"></div>
+        </div>
+
+        <div>
+          <div class="nav-section-label">工具与运维</div>
+          <div class="nav-list">
+            <button class="nav-item" id="btnCollisions">
+              <span class="nav-item-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                <span>指纹碰撞体检</span>
+              </span>
+            </button>
+            <button class="nav-item" id="btnExport">
+              <span class="nav-item-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>导出环境配置</span>
+              </span>
+            </button>
+            <button class="nav-item" id="btnImport">
+              <span class="nav-item-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>导入 JSON 配置</span>
+              </span>
+            </button>
+            <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
+            <button class="nav-item" id="btnSettings">
+              <span class="nav-item-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>内核与全局设置</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="kernel-card">
+          <div class="kernel-row">
+            <span id="hostCpuLabel">Apple M3 Pro</span>
+            <span class="mono" id="hostMemUsage" style="color:var(--text-muted);font-weight:500;">0 MB</span>
+          </div>
+          <div class="kernel-sub" id="kernelPathSub">检测本地内核...</div>
+          <div class="ram-meter"><div class="ram-meter-fill" id="ramMeterFill" style="width:0%"></div></div>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button class="btn btn-secondary btn-sm" id="btnThemeToggle" style="flex:1;" title="切换深色 / 浅色外观">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-14.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <span id="themeToggleLabel">浅色模式</span>
+          </button>
+          <button class="icon-only" id="btnRefresh" title="刷新实例状态">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Viewport -->
+    <div class="main-area">
+      <header class="main-topbar">
+        <div class="topbar-title-group">
+          <h2 id="viewHeading">全部环境</h2>
+          <span class="topbar-subtitle" id="viewSubtext">共 0 个指纹环境</span>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="cmd-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="searchInput" type="search" placeholder="搜索名称、Seed、代理、时区..." />
+            <kbd>⌘K</kbd>
+          </div>
+
+          <div class="latency-control" id="latencyControl" title="代理端到端延迟测速与定时自动刷新">
+            <button type="button" class="latency-refresh-btn" id="btnCheckLatency" title="立即刷新全部代理延迟">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span id="latencyBtnText">代理测速</span>
+            </button>
+            <select id="latencyIntervalSelect" class="latency-interval-select" title="代理延迟自动刷新间隔" aria-label="代理延迟自动刷新间隔">
+              <option value="60">每 1m</option>
+              <option value="300">每 5m</option>
+              <option value="600" selected>每 10m</option>
+              <option value="1800">每 30m</option>
+              <option value="0">关闭自动</option>
+            </select>
+          </div>
+
+          <div class="segmented" id="viewSegmented">
+            <button type="button" data-view="cards" class="active" title="卡片视图">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              卡片
+            </button>
+            <button type="button" data-view="table" title="紧凑表格视图">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+              表格
+            </button>
+          </div>
+
+          <button class="btn btn-primary" id="btnNewProfile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            新建环境
+          </button>
+        </div>
+      </header>
+
+      <main class="main-body">
+        <!-- Running Windows Live Dock -->
+        <section class="running-dock hidden" id="runningDock"></section>
+
+        <!-- Batch Action Bar -->
+        <section class="batch-bar hidden" id="batchBar">
+          <div class="batch-left">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-weight:500;">
+              <input type="checkbox" id="chkSelectAll" style="accent-color:var(--accent);" />
+              <span>全选当前</span>
+            </label>
+            <span class="mono" id="batchCountText" style="color:var(--text-secondary);">已选 0 个</span>
+          </div>
+          <div class="batch-right">
+            <button class="btn btn-success btn-sm" data-batch="launch">批量启动</button>
+            <button class="btn btn-secondary btn-sm" data-batch="audit">批量自检</button>
+            <button class="btn btn-secondary btn-sm" data-batch="group">修改分组</button>
+            <button class="btn btn-danger btn-sm" data-batch="stop">批量停止</button>
+            <button class="btn btn-danger btn-sm" data-batch="delete">删除选中</button>
+            <button class="btn btn-ghost btn-sm" id="btnClearSel">取消</button>
+          </div>
+        </section>
+
+        <!-- Profiles Container -->
+        <section class="profiles-grid" id="profilesGrid">
+          <div class="empty-state">加载环境列表中...</div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Right Slide-Over Drawer: Create / Edit Profile -->
+  <div class="backdrop hidden" id="profileDrawerBackdrop">
+    <div class="drawer" role="dialog" aria-modal="true">
+      <div class="panel-header">
+        <div>
+          <h3 id="modalTitle">新建指纹环境</h3>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">所有修改保存后下次启动生效，无需重新编译内核</div>
+        </div>
+        <button class="icon-only" id="btnCloseModal" aria-label="关闭">&times;</button>
+      </div>
+
+      <div class="drawer-tabs" id="drawerTabs">
+        <button type="button" class="drawer-tab active" data-tab="basic">基础与预设</button>
+        <button type="button" class="drawer-tab" data-tab="device">指纹与设备</button>
+        <button type="button" class="drawer-tab" data-tab="network">网络与防泄露</button>
+        <button type="button" class="drawer-tab" data-tab="advanced">高级与性能</button>
+      </div>
+
+      <form id="profileForm" novalidate style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <input type="hidden" name="id" />
+        <div class="panel-body">
+          <div class="lint-banner hidden" id="consistencyWarnings"></div>
+
+          <!-- Tab 1: Basic & Presets -->
+          <div class="drawer-pane" data-pane="basic" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-card">
+              <h4>一键套用真实设备预设</h4>
+              <div class="preset-grid">
+                <button type="button" class="preset-card" data-preset="macos-m3">
+                  <strong>macOS M3 Pro</strong>
+                  <span>1512×982 @2x · Chrome</span>
+                </button>
+                <button type="button" class="preset-card" data-preset="macos-m4">
+                  <strong>macOS M4 · 美西</strong>
+                  <span>1728×1117 @2x · Chrome</span>
+                </button>
+                <button type="button" class="preset-card" data-preset="win11-chrome">
+                  <strong>Windows 11 · Chrome</strong>
+                  <span>1920×1080 @1x · 美东</span>
+                </button>
+                <button type="button" class="preset-card" data-preset="win11-edge">
+                  <strong>Windows 11 · Edge</strong>
+                  <span>2560×1440 @1.25x · 伦敦</span>
+                </button>
+                <button type="button" class="preset-card" data-preset="linux-chrome">
+                  <strong>Linux · Chrome</strong>
+                  <span>1920×1080 @1x · UTC</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="section-card">
+              <h4>环境标识与窗口染色</h4>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>环境名称 *</span>
+                  <input name="name" required placeholder="例如：美西跨境主号" />
+                </label>
+                <label class="field">
+                  <span>分组</span>
+                  <input name="group" placeholder="macOS / Windows / 业务线" />
+                </label>
+              </div>
+              <div class="field">
+                <span>浏览器窗口标题栏主题色（原生染色，无指纹泄漏）</span>
+                <div class="swatch-row" id="colorSwatches">
+                  <input type="color" name="color" value="#3b82f6" class="color-input-native" title="自定义色值" />
+                </div>
+              </div>
+              <label class="field">
+                <span>备注</span>
+                <input name="notes" placeholder="记录用途、账号归属或代理到期时间..." />
+              </label>
+            </div>
+          </div>
+
+          <!-- Tab 2: Fingerprint & Device -->
+          <div class="drawer-pane hidden" data-pane="device" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-card">
+              <h4>核心种子与操作系统</h4>
+              <label class="field">
+                <span>Fingerprint Seed (uint64，决定 Canvas / WebGL / Audio / 字体偏移)</span>
+                <div class="input-group">
+                  <input name="fingerprint" required class="mono" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnRandSeed">随机种子</button>
+                </div>
+              </label>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>目标系统 (--fingerprint-platform)</span>
+                  <select name="platform" id="platformSelect">
+                    <option value="macos">macOS (Apple Silicon Metal)</option>
+                    <option value="windows">Windows (x86_64 D3D11)</option>
+                    <option value="linux">Linux (x86_64 OpenGL)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>系统版本 (--fingerprint-platform-version)</span>
+                  <input name="platformVersion" list="platformVersionList" placeholder="留空按种子自动匹配" />
+                  <datalist id="platformVersionList"></datalist>
+                </label>
+              </div>
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>浏览器品牌</span>
+                  <select name="brand">
+                    <option value="Chrome">Google Chrome</option>
+                    <option value="Edge">Microsoft Edge</option>
+                    <option value="Opera">Opera</option>
+                    <option value="Vivaldi">Vivaldi</option>
+                    <option value="Chromium">Chromium</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>品牌版本（可选）</span>
+                  <input name="brandVersion" placeholder="自动匹配 148" />
+                </label>
+                <label class="field">
+                  <span>CPU 核心数</span>
+                  <select name="hardwareConcurrency">
+                    <option value="0">自动匹配</option>
+                    <option value="4">4 核</option>
+                    <option value="6">6 核</option>
+                    <option value="8">8 核</option>
+                    <option value="10">10 核</option>
+                    <option value="12">12 核</option>
+                    <option value="16">16 核</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="section-card">
+              <h4>屏幕与 CSS matchMedia 同步</h4>
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>屏幕宽度 (px)</span>
+                  <input name="screenWidth" type="number" min="0" max="7680" placeholder="1512 / 1920" />
+                </label>
+                <label class="field">
+                  <span>屏幕高度 (px)</span>
+                  <input name="screenHeight" type="number" min="0" max="4320" placeholder="982 / 1080" />
+                </label>
+                <label class="field">
+                  <span>缩放像素比 DPR</span>
+                  <select name="deviceScaleFactor">
+                    <option value="0">系统默认</option>
+                    <option value="1">1.0 (标准屏)</option>
+                    <option value="1.25">1.25 (Win 缩放)</option>
+                    <option value="1.5">1.5 (高分屏)</option>
+                    <option value="2">2.0 (Retina)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Network, Proxy & Leak Protection -->
+          <div class="drawer-pane hidden" data-pane="network" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-card">
+              <h4>代理与出口探测（内置认证中转）</h4>
+              <label class="field">
+                <span>代理地址（支持 socks5://[user:pass@]host:port 或 http://...）</span>
+                <div class="input-group">
+                  <input name="proxyServer" placeholder="socks5://user:pass@1.2.3.4:1080 或留空直连" class="mono" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnProbeProxy">探测出口 IP</button>
+                </div>
+              </label>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span id="proxyProbeHint" class="mono" style="font-size:11.5px;color:var(--text-muted);"></span>
+                <button type="button" class="btn btn-success btn-xs hidden" id="btnSyncProxyGeo">一键按出口同步时区与语言</button>
+              </div>
+
+              <label class="field">
+                <span>WebRTC / UDP 防泄露模式</span>
+                <select name="webrtcMode" id="webrtcModeSelect">
+                  <option value="disable_non_proxied_udp">方式 2（推荐默认）：禁止非代理 UDP 零泄露</option>
+                  <option value="spoof_public_ip">方式 3（可选增强）：零泄露 + 内核级 WebRTC 出口 IP 伪装</option>
+                  <option value="default">系统默认（不限制 WebRTC）</option>
+                </select>
+              </label>
+
+              <label class="field hidden" id="webrtcPublicIpField">
+                <span>WebRTC 伪装公网 IP（留空则启动前自动通过代理探测）</span>
+                <input name="webrtcPublicIp" class="mono" placeholder="自动探测或手动填如 45.77.12.34" />
+              </label>
+
+              <label class="switch-card">
+                <input type="checkbox" name="proxyLeakProtection" checked />
+                <div>
+                  <strong>自动防 DNS 与 QUIC 泄露（免 Clash TUN）</strong>
+                  <small>配置代理时自动注入 --host-resolver-rules（禁止本地 DNS）与 --disable-quic。</small>
+                </div>
+              </label>
+            </div>
+
+            <div class="section-card">
+              <h4>时区、语言与地理定位</h4>
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>时区 (--timezone)</span>
+                  <input name="timezone" list="tzList" placeholder="Asia/Shanghai" />
+                  <datalist id="tzList">
+                    <option value="Asia/Shanghai"></option>
+                    <option value="Asia/Tokyo"></option>
+                    <option value="Asia/Singapore"></option>
+                    <option value="Asia/Hong_Kong"></option>
+                    <option value="America/Los_Angeles"></option>
+                    <option value="America/New_York"></option>
+                    <option value="Europe/London"></option>
+                    <option value="Europe/Berlin"></option>
+                    <option value="UTC"></option>
+                  </datalist>
+                </label>
+                <label class="field">
+                  <span>界面语言 (--lang)</span>
+                  <input name="lang" placeholder="zh-CN / en-US" />
+                </label>
+                <label class="field">
+                  <span>Accept-Language</span>
+                  <input name="acceptLang" placeholder="zh-CN,zh,en-US,en" />
+                </label>
+              </div>
+              <label class="field">
+                <span>模拟经纬度 (lat,lon,accuracy)</span>
+                <input name="location" class="mono" placeholder="可选，例如 34.0522,-118.2437,50" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Tab 4: Advanced & Performance -->
+          <div class="drawer-pane hidden" data-pane="advanced" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-card">
+              <h4>按需关闭指定伪装模块 (--disable-spoofing)</h4>
+              <div class="check-pills">
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="canvas" /> canvas</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="gpu" /> gpu (WebGL)</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="webgpu" /> webgpu</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="audio" /> audio</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="font" /> font</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="clientrects" /> clientrects</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="screen" /> screen</label>
+                <label class="check-pill"><input type="checkbox" name="disableSpoofing" value="webrtc" /> webrtc</label>
+              </div>
+            </div>
+
+            <div class="section-card">
+              <h4>性能、自动化与启动参数</h4>
+              <label class="switch-card">
+                <input type="checkbox" name="lowMemoryMode" />
+                <div>
+                  <strong>省内存多开模式（18 GB Mac 推荐）</strong>
+                  <small>自动限制渲染进程数与磁盘缓存、关闭后台网络和同步，单实例可降约 30%~45% 内存。</small>
+                </div>
+              </label>
+              <label class="switch-card">
+                <input type="checkbox" name="stealthCdp" />
+                <div>
+                  <strong>启用 --stealth-cdp 静默 CDP 模式</strong>
+                  <small>完全静默 V8 Runtime 通道（关闭时仍免疫 Error.stack 探针，且保留 DevTools console.log）。</small>
+                </div>
+              </label>
+              <label class="field">
+                <span>默认启动页 URL</span>
+                <input name="startupUrl" placeholder="http://127.0.0.1:17890/audit" />
+              </label>
+              <label class="field">
+                <span>额外 Chromium 命令行参数</span>
+                <input name="customArgs" class="mono" placeholder="如 --window-size=1440,900" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-footer">
+          <div style="font-size:11.5px;color:var(--text-muted);" id="drawerStepHint">提示：支持随时切换上方标签页编辑</div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" id="btnCancelModal">取消</button>
+            <button type="submit" class="btn btn-primary">保存配置</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Right Slide-Over Drawer: Logs & Command Preview -->
+  <div class="backdrop hidden" id="logsDrawerBackdrop">
+    <div class="drawer" role="dialog" aria-modal="true">
+      <div class="panel-header">
+        <h3 id="logsTitle">命令与实时日志</h3>
+        <button class="icon-only" id="btnCloseLogs" aria-label="关闭">&times;</button>
+      </div>
+      <div class="panel-body">
+        <div class="section-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h4>完整启动命令</h4>
+            <button class="btn btn-secondary btn-xs" id="btnCopyCmd">复制命令</button>
+          </div>
+          <pre class="code-block" id="cmdPreview"></pre>
+        </div>
+        <div class="section-card" style="flex:1;">
+          <h4>实时进程输出（SSE 推送）</h4>
+          <pre class="code-block" id="logOutput" style="max-height:420px;">暂无输出</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Centered Dialog: Global Settings -->
+  <div class="backdrop center hidden" id="settingsModal">
+    <div class="dialog" role="dialog" aria-modal="true">
+      <div class="panel-header">
+        <h3>内核路径与全局设置</h3>
+        <button class="icon-only" id="btnCloseSettings">&times;</button>
+      </div>
+      <form id="settingsForm" style="display:flex;flex-direction:column;">
+        <div class="panel-body">
+          <label class="field">
+            <span>Chromium 可执行文件路径（留空优先使用本地自编译 arm64 版本）</span>
+            <input name="binaryPath" class="mono" placeholder="自动检测本地自编译 Chromium.app" />
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>起始 CDP 调试端口</span>
+              <input name="baseCdpPort" type="number" min="1024" max="65000" value="19222" />
+            </label>
+            <label class="field">
+              <span>代理延迟自动刷新间隔（秒，0 为关闭，默认 600）</span>
+              <input name="proxyLatencyRefreshSec" type="number" min="0" max="3600" value="600" />
+            </label>
+          </div>
+          <label class="field">
+            <span>新建环境默认启动页</span>
+            <input name="defaultStartupUrl" placeholder="http://127.0.0.1:17890/audit" />
+          </label>
+          <pre class="code-block" id="binaryDetailBox" style="max-height:180px;"></pre>
+        </div>
+        <div class="panel-footer" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-secondary" id="btnCancelSettings">取消</button>
+          <button type="submit" class="btn btn-primary">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Custom In-App Dialog (replaces ugly native alert / confirm / prompt) -->
+  <div class="backdrop center hidden" id="uiDialogBackdrop">
+    <div class="dialog" style="width:min(440px,92vw);" role="dialog" aria-modal="true">
+      <div class="panel-header">
+        <h3 id="uiDialogTitle">提示</h3>
+        <button class="icon-only" id="uiDialogClose">&times;</button>
+      </div>
+      <div class="panel-body" style="gap:12px;">
+        <div id="uiDialogMessage" style="font-size:13px;color:var(--text-secondary);white-space:pre-wrap;line-height:1.6;"></div>
+        <input id="uiDialogInput" class="hidden" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:13px;" />
+      </div>
+      <div class="panel-footer" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-secondary" id="uiDialogCancel">取消</button>
+        <button type="button" class="btn btn-primary" id="uiDialogOk">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastContainer"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

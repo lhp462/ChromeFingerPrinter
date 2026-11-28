@@ -1,0 +1,22 @@
+# Local Chromium source checkout, build output, and upstream clones
+macos-build/
+
+# Runtime WebUI data (contains local profiles, proxy credentials, settings, and Chromium user-data dirs)
+webui/data/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Logs & temp files
+*.log
+*.tmp
+npm-debug.log*
+
+# Python & Node artifacts
+__pycache__/
+*.py[cod]
+node_modules/

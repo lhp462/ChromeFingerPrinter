@@ -1,0 +1,13 @@
+{
+  "name": "fingerprint-chromium-studio-webui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local WebUI Manager & Self-Audit Lab for Optimized fingerprint-chromium (148.0.7778.215 arm64)",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

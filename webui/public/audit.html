@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>指纹自检实验室 · Fingerprint Studio</title>
+  <script>document.documentElement.dataset.theme = localStorage.getItem('fp_theme') || 'dark';</script>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .audit-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .audit-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .audit-brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .audit-brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .audit-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .score-ring-track {
+      fill: none;
+      stroke: var(--surface-elevated);
+      stroke-width: 6;
+    }
+    .score-ring-fill {
+      fill: none;
+      stroke: var(--green);
+      stroke-width: 6;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.55s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.25s ease;
+    }
+    .score-meta-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .score-meta-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 7px;
+    }
+    .audit-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .audit-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+    }
+    .audit-row-name {
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .audit-row-id {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .json-details {
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .json-details summary {
+      padding: 12px 16px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      list-style: none;
+      user-select: none;
+    }
+    .json-details summary::-webkit-details-marker { display: none; }
+    .json-details summary:hover { background: var(--surface-hover); color: var(--text); }
+    .json-details-body {
+      padding: 0 16px 16px;
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="audit-shell">
+    <header class="audit-header">
+      <div class="audit-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>指纹自检实验室 · Self-Audit Lab</h1>
+          <p>针对 Chromium 148.0.7778.215 全栈隐蔽性、防泄露、抗测谎与多进程一致性的 27 项端到端回归测试</p>
+        </div>
+      </div>
+
+      <div class="audit-header-actions">
+        <button class="btn btn-secondary btn-sm" id="btnAuditTheme" title="切换深色 / 浅色模式">浅色模式</button>
+        <a href="/" class="btn btn-secondary btn-sm">返回管理台</a>
+        <button class="btn btn-primary btn-sm" id="btnRerun">重新检测</button>
+      </div>
+    </header>
+
+    <section class="env-identity-card hidden" id="envBanner"></section>
+    <section class="lint-banner hidden" id="hostWarnBanner"></section>
+
+    <section class="audit-hero">
+      <div class="score-ring-wrap">
+        <div class="score-ring">
+          <svg viewBox="0 0 74 74">
+            <circle class="score-ring-track" cx="37" cy="37" r="30"></circle>
+            <circle class="score-ring-fill" id="scoreRingFill" cx="37" cy="37" r="30"
+              stroke-dasharray="188.5" stroke-dashoffset="188.5"></circle>
+          </svg>
+          <span class="score-val" id="scoreBadge">--</span>
+        </div>
+        <div>
+          <div class="score-meta-title" id="summaryText">正在执行 27 项全栈一致性、防泄露与抗测谎检测...</div>
+          <div class="score-meta-pills" id="summaryPills">
+            <span class="pill">检测初始化中</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="segmented" id="auditFilter">
+        <button type="button" data-filter="all" class="active">全部检查</button>
+        <button type="button" data-filter="issues">仅看异常 / 警告</button>
+      </div>
+    </section>
+
+    <main id="checksContainer" style="display:flex;flex-direction:column;gap:18px;"></main>
+
+    <details class="json-details">
+      <summary>
+        <span>查看完整 JSON 自检报告（已同步回传管理台）</span>
+        <button type="button" class="btn btn-secondary btn-xs" id="btnCopyJson">复制 JSON</button>
+      </summary>
+      <div class="json-details-body">
+        <pre class="code-block" id="jsonReport" style="max-height:380px;"></pre>
+      </div>
+    </details>
+  </div>
+
+  <div class="toast-stack" id="toastContainer"></div>
+
+  <script>
+    const RING_CIRCUMFERENCE = 2 * Math.PI * 30;
+    let lastChecks = [];
+    let currentFilter = 'all';
+
+    const GROUPS = [
+      {
+        title: '身份、语言、网络、屏幕与防泄露',
+        ids: ['M1-ua-ch', 'M10-intl-locale', 'M4-screen-tz-wd', 'M7-matchMedia', 'M14-dpr-scrollbar-battery', 'M6-webrtc', 'H6-fakeShadowRoot'],
+      },
+      {
+        title: '图形、Canvas、WebGL 与 WebGPU',
+        ids: ['H4-canvas-consistency', 'M17-canvas-putimagedata', 'C2-measureText', 'C1-readPixels', 'M16-webgl2-pbo', 'H3-webgl-mutable-state', 'H3-webgl-ext-aa', 'H2-webgl-os-match', 'M12-webgl-debug-shaders', 'M4-webgpu', 'M13-webgpu-features'],
+      },
+      {
+        title: '硬件、音频、字体、抗测谎与多进程一致',
+        ids: ['H5-deviceMemory', 'M5-hardwareConcurrency', 'M3-audio', 'M3-clientRects', 'M15-lie-detectors', 'M2-fonts', 'M11-cross-os-fonts', 'M8-voices-ext', 'M9-worker'],
+      },
+    ];
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      }[c]));
+    }
+
+    function showToast(msg) {
+      const el = document.createElement('div');
+      el.className = 'toast ok';
+      el.innerHTML = `<span class="status-dot ok"></span><span>${esc(msg)}</span>`;
+      document.getElementById('toastContainer').appendChild(el);
+      setTimeout(() => el.remove(), 2400);
+    }
+
+    function applyAuditTheme(theme) {
+      const resolved = theme === 'light' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = resolved;
+      localStorage.setItem('fp_theme', resolved);
+      const btn = document.getElementById('btnAuditTheme');
+      if (btn) btn.textContent = resolved === 'dark' ? '浅色模式' : '深色模式';
+    }
+
+    async function sha256Hex(buffer) {
+      const digest = await crypto.subtle.digest('SHA-256', buffer);
+      return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+    }
+
+    function renderChecks() {
+      const container = document.getElementById('checksContainer');
+      const visibleChecks = currentFilter === 'issues'
+        ? lastChecks.filter((c) => c.status !== 'PASS')
+        : lastChecks;
+
+      if (!visibleChecks.length) {
+        container.innerHTML = `
+          <div class="empty-state" style="padding:36px 20px;">
+            <div style="font-size:14.5px;font-weight:600;color:var(--green);">全部 ${lastChecks.length} 项检查均已通过，无异常或警告项</div>
+            <div style="font-size:12px;">当前环境的图形、网络、防泄露、抗测谎与多进程指纹完全一致。</div>
+          </div>
+        `;
+        return;
+      }
+
+      const byId = new Map(visibleChecks.map((c) => [c.id, c]));
+      const used = new Set();
+      const blocks = [];
+
+      for (const grp of GROUPS) {
+        const items = grp.ids.map((id) => byId.get(id)).filter(Boolean);
+        if (!items.length) continue;
+        items.forEach((c) => used.add(c.id));
+        const grpPass = items.filter((c) => c.status === 'PASS').length;
+        blocks.push(`
+          <section class="audit-group">
+            <div class="audit-group-head">
+              <div class="audit-group-title" style="margin:0;">${esc(grp.title)}</div>
+              <span class="pill pill-mono">${grpPass}/${items.length} PASS</span>
+            </div>
+            <div class="audit-list">
+              ${items.map((c) => `
+                <div class="audit-row">
+                  <span class="audit-status ${c.status.toLowerCase()}">${c.status}</span>
+                  <div>
+                    <div class="audit-row-name">${esc(c.name)}</div>
+                    <div class="audit-row-id">${esc(c.id)}</div>
+                  </div>
+                  <div class="audit-detail">${esc(c.detail)}</div>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `);
+      }
+
+      const leftovers = visibleChecks.filter((c) => !used.has(c.id));
+      if (leftovers.length) {
+        blocks.push(`
+          <section class="audit-group">
+            <div class="audit-group-title">其他检查</div>
+            <div class="audit-list">
+              ${leftovers.map((c) => `
+                <div class="audit-row">
+                  <span class="audit-status ${c.status.toLowerCase()}">${c.status}</span>
+                  <div>
+                    <div class="audit-row-name">${esc(c.name)}</div>
+                    <div class="audit-row-id">${esc(c.id)}</div>
+                  </div>
+                  <div class="audit-detail">${esc(c.detail)}</div>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `);
+      }
+
+      container.innerHTML = blocks.join('');
+    }
+
+    async function runAudit() {
+      const tStart = performance.now();
+      const checks = [];
+      const add = (id, name, status, detail, data = undefined) => {
+        checks.push({ id, name, status, detail, data });
+      };
+
+      // 1. Canvas measureText() sanity (Bug C2)
+      try {
+        const c = document.createElement('canvas');
+        const ctx = c.getContext('2d');
+        ctx.font = '16px Arial';
+        const m = ctx.measureText('Hello World 123');
+        const ok = Number.isFinite(m.width) && m.width > 50 && m.width < 300;
+        add('C2-measureText', 'Canvas measureText() 正常宽度', ok ? 'PASS' : 'FAIL',
+          `width=${m.width}, actualBoundingBoxRight=${m.actualBoundingBoxRight}`, { width: m.width });
+      } catch (e) {
+        add('C2-measureText', 'Canvas measureText() 正常宽度', 'FAIL', String(e));
+      }
+
+      // 2. WebGL readPixels 16-bit packed safety (Bug C1)
+      try {
+        const c = document.createElement('canvas');
+        c.width = 64; c.height = 64;
+        const gl = c.getContext('webgl');
+        gl.clearColor(0.25, 0.5, 0.75, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const buf16 = new Uint16Array(64 * 64);
+        gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_SHORT_4_4_4_4, buf16);
+        const buf8 = new Uint8Array(64 * 64 * 4);
+        gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, buf8);
+        const h = await sha256Hex(buf8.buffer);
+        add('C1-readPixels', 'WebGL readPixels 16-bit 安全读写', 'PASS',
+          `UNSIGNED_SHORT_4_4_4_4 与 RGBA8 均未崩溃，RGBA8 hash=${h}`, { hash: h });
+      } catch (e) {
+        add('C1-readPixels', 'WebGL readPixels 16-bit 安全读写', 'FAIL', String(e));
+      }
+
+      // 3. Canvas full vs sub-rect getImageData consistency (Bug H4)
+      try {
+        const c = document.createElement('canvas');
+        c.width = 240; c.height = 80;
+        const ctx = c.getContext('2d');
+        const grad = ctx.createLinearGradient(0, 0, 240, 80);
+        grad.addColorStop(0, '#ff6b6b');
+        grad.addColorStop(0.5, '#4ecdc4');
+        grad.addColorStop(1, '#556270');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 240, 80);
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.fillText('Audit-Test-148', 18, 48);
+
+        const full = ctx.getImageData(0, 0, 240, 80);
+        const sx = 24, sy = 16, sw = 96, sh = 40;
+        const sub = ctx.getImageData(sx, sy, sw, sh);
+        let diffs = 0;
+        for (let y = 0; y < sh; y++) {
+          for (let x = 0; x < sw; x++) {
+            const fi = ((sy + y) * 240 + (sx + x)) * 4;
+            const si = (y * sw + x) * 4;
+            if (full.data[fi] !== sub.data[si] ||
+                full.data[fi + 1] !== sub.data[si + 1] ||
+                full.data[fi + 2] !== sub.data[si + 2] ||
+                full.data[fi + 3] !== sub.data[si + 3]) {
+              diffs++;
+            }
+          }
+        }
+        const url1 = c.toDataURL();
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const blobBuf = await blob.arrayBuffer();
+        const urlB64 = atob(url1.split(',')[1]);
+        const urlBytes = new Uint8Array(urlB64.length);
+        for (let i = 0; i < urlB64.length; i++) urlBytes[i] = urlB64.charCodeAt(i);
+        const samePng = urlBytes.length === blobBuf.byteLength &&
+          (await sha256Hex(urlBytes.buffer)) === (await sha256Hex(blobBuf));
+        const ok = diffs === 0 && samePng;
+        add('H4-canvas-consistency', 'Canvas 全图/子区/toDataURL/toBlob 一致性', ok ? 'PASS' : 'FAIL',
+          `子区域像素差异数=${diffs}, toDataURL===toBlob=${samePng}, canvasHash=${await sha256Hex(full.data.buffer)}`);
+      } catch (e) {
+        add('H4-canvas-consistency', 'Canvas 全图/子区/toDataURL/toBlob 一致性', 'FAIL', String(e));
+      }
+
+      // 4. WebGL mutable GL state integrity (Bug H3)
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        gl.stencilMask(0x0F);
+        const wm = gl.getParameter(gl.STENCIL_WRITEMASK);
+        gl.hint(gl.FRAGMENT_SHADER_DERIVATIVE_HINT || 0x8B8B, gl.NICEST);
+        const hint = gl.getParameter(gl.FRAGMENT_SHADER_DERIVATIVE_HINT || 0x8B8B);
+        const ok = wm === 0x0F && (gl instanceof WebGL2RenderingContext ? hint === gl.NICEST : true);
+        add('H3-webgl-mutable-state', 'WebGL 可变状态 (stencilMask / hint)', ok ? 'PASS' : 'FAIL',
+          `STENCIL_WRITEMASK=0x${wm.toString(16)} (期望 0xf), DERIVATIVE_HINT=${hint} (NICEST=${gl.NICEST})`);
+      } catch (e) {
+        add('H3-webgl-mutable-state', 'WebGL 可变状态 (stencilMask / hint)', 'FAIL', String(e));
+      }
+
+      // 5. WebGL extension gating + antialias attribute (Bug H3)
+      try {
+        const c1 = document.createElement('canvas');
+        const gl1 = c1.getContext('webgl', { antialias: false });
+        const aaFalse = gl1.getContextAttributes().antialias;
+        const anisoBefore = gl1.getParameter(0x84FF);
+        const ext = gl1.getExtension('EXT_texture_filter_anisotropic');
+        const anisoAfter = ext ? gl1.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : null;
+        const ok = aaFalse === false && anisoBefore === null && (ext ? anisoAfter > 0 : true);
+        add('H3-webgl-ext-aa', 'WebGL 扩展门控与 antialias:false', ok ? 'PASS' : 'FAIL',
+          `antialias(req false)=${aaFalse}, anisoBeforeExt=${anisoBefore}, anisoAfterExt=${anisoAfter}`);
+      } catch (e) {
+        add('H3-webgl-ext-aa', 'WebGL 扩展门控与 antialias:false', 'FAIL', String(e));
+      }
+
+      // 6. WebGL GPU vs OS Platform match (Bug H2)
+      let webglVendor = '', webglRenderer = '';
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl');
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        webglVendor = dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : '';
+        webglRenderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '';
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        let match = true;
+        if (plat.includes('mac')) match = /apple|metal/i.test(webglRenderer);
+        else if (plat.includes('win')) match = /direct3d|d3d11|nvidia|intel|amd/i.test(webglRenderer);
+        add('H2-webgl-os-match', 'WebGL GPU 与操作系统一致性', match ? 'PASS' : 'FAIL',
+          `platform=${plat}\nvendor=${webglVendor}\nrenderer=${webglRenderer}`, { webglVendor, webglRenderer });
+      } catch (e) {
+        add('H2-webgl-os-match', 'WebGL GPU 与操作系统一致性', 'FAIL', String(e));
+      }
+
+      // 7. WebGPU adapter.info consistency (M4)
+      try {
+        if (!navigator.gpu) {
+          add('M4-webgpu', 'WebGPU Adapter 与 WebGL 协同', 'WARN', '当前环境不支持 navigator.gpu');
+        } else {
+          const adapter = await navigator.gpu.requestAdapter();
+          const info = adapter?.info ? {
+            vendor: adapter.info.vendor,
+            architecture: adapter.info.architecture,
+            device: adapter.info.device,
+            description: adapter.info.description,
+          } : null;
+          const plat = (navigator.userAgentData?.platform || '').toLowerCase();
+          let ok = Boolean(info);
+          if (ok && plat.includes('mac')) ok = /apple/i.test(info.vendor + ' ' + info.description);
+          if (ok && plat.includes('win')) ok = !/apple/i.test(info.vendor + ' ' + info.description);
+          add('M4-webgpu', 'WebGPU Adapter 与 WebGL 协同', ok ? 'PASS' : 'WARN',
+            JSON.stringify(info), info);
+        }
+      } catch (e) {
+        add('M4-webgpu', 'WebGPU Adapter 与 WebGL 协同', 'WARN', String(e));
+      }
+
+      // 8. navigator.deviceMemory W3C compliance (Bug H5)
+      try {
+        const dm = navigator.deviceMemory;
+        const chromeMatch = navigator.userAgent.match(/Chrome\/(\d+)/);
+        const major = chromeMatch ? Number(chromeMatch[1]) : 148;
+        const validSet = major >= 150 ? [0.25, 0.5, 1, 2, 4, 8, 16, 32] : [0.25, 0.5, 1, 2, 4, 8];
+        const ok = validSet.includes(dm);
+        add('H5-deviceMemory', 'navigator.deviceMemory W3C 上限', ok ? 'PASS' : 'FAIL',
+          `deviceMemory=${dm} (Chrome ${major} 合法集合: ${validSet.join(', ')})`, { deviceMemory: dm, major });
+      } catch (e) {
+        add('H5-deviceMemory', 'navigator.deviceMemory W3C 上限', 'FAIL', String(e));
+      }
+
+      // 9. navigator.hardwareConcurrency realism (Bug M5)
+      try {
+        const hc = navigator.hardwareConcurrency;
+        const realistic = [2, 4, 6, 8, 10, 12, 16, 20, 24, 32];
+        const ok = realistic.includes(hc);
+        add('M5-hardwareConcurrency', 'CPU 核数真实性 (hardwareConcurrency)', ok ? 'PASS' : 'WARN',
+          `hardwareConcurrency=${hc}`, { hardwareConcurrency: hc });
+      } catch (e) {
+        add('M5-hardwareConcurrency', 'CPU 核数真实性 (hardwareConcurrency)', 'FAIL', String(e));
+      }
+
+      // 10. Element.prototype.fakeShadowRoot absence (Bug H6)
+      try {
+        const leaked = 'fakeShadowRoot' in Element.prototype || Object.prototype.hasOwnProperty.call(Element.prototype, 'fakeShadowRoot');
+        add('H6-fakeShadowRoot', '主世界无 fakeShadowRoot 属性泄漏', !leaked ? 'PASS' : 'FAIL',
+          `'fakeShadowRoot' in Element.prototype === ${leaked}`);
+      } catch (e) {
+        add('H6-fakeShadowRoot', '主世界无 fakeShadowRoot 属性泄漏', 'FAIL', String(e));
+      }
+
+      // 11. OfflineAudioContext integer sampleRate (Bug M3)
+      try {
+        const ctx = new OfflineAudioContext(1, 4410, 44100);
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.value = 10000;
+        const comp = ctx.createDynamicsCompressor();
+        osc.connect(comp);
+        comp.connect(ctx.destination);
+        osc.start(0);
+        const buf = await ctx.startRendering();
+        const ch = buf.getChannelData(0);
+        let sum = 0;
+        for (let i = 2000; i < 2500; i++) sum += Math.abs(ch[i]);
+        const srOk = ctx.sampleRate === 44100 && buf.sampleRate === 44100 && Number.isInteger(buf.sampleRate);
+        add('M3-audio', 'OfflineAudioContext 整数采样率与音频指纹', srOk ? 'PASS' : 'FAIL',
+          `ctx.sampleRate=${ctx.sampleRate}, buf.sampleRate=${buf.sampleRate}, sum=${sum.toFixed(8)}`,
+          { sampleRate: buf.sampleRate, sum });
+      } catch (e) {
+        add('M3-audio', 'OfflineAudioContext 整数采样率与音频指纹', 'FAIL', String(e));
+      }
+
+      // 12. ClientRects Element vs Range consistency (Bug M3)
+      try {
+        const div = document.createElement('div');
+        div.style.cssText = 'position:absolute; top:24px; left:36px; width:120px; height:40px; pointer-events:none; opacity:0;';
+        div.textContent = 'RectCheck';
+        document.body.appendChild(div);
+        const rEl = div.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNode(div);
+        const rRange = range.getBoundingClientRect();
+        div.remove();
+        const dx = Math.abs(rEl.x - rRange.x);
+        const dy = Math.abs(rEl.y - rRange.y);
+        const ok = dx < 1e-6 && dy < 1e-6;
+        add('M3-clientRects', 'ClientRects (Element vs Range 一致性)', ok ? 'PASS' : 'FAIL',
+          `Element=(${rEl.x}, ${rEl.y}) vs Range=(${rRange.x}, ${rRange.y}), delta=(${dx}, ${dy})`);
+      } catch (e) {
+        add('M3-clientRects', 'ClientRects (Element vs Range 一致性)', 'FAIL', String(e));
+      }
+
+      // 13. UA / Client Hints / HTTP Headers consistency (Bug M1)
+      try {
+        const high = navigator.userAgentData
+          ? await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'platform', 'platformVersion', 'fullVersionList'])
+          : null;
+        const echo = await fetch('/api/echo-headers').then((r) => r.json());
+        const hdrUa = echo.headers['user-agent'] || '';
+        const hdrPlat = (echo.headers['sec-ch-ua-platform'] || '').replace(/"/g, '');
+        const jsPlat = high?.platform || '';
+        const sameUa = hdrUa === navigator.userAgent;
+        const samePlat = !hdrPlat || hdrPlat.toLowerCase() === jsPlat.toLowerCase();
+        const notHeadless = !/HeadlessChrome/i.test(navigator.userAgent);
+        const ok = sameUa && samePlat && notHeadless;
+        add('M1-ua-ch', 'User-Agent / Client Hints / HTTP Header 一致性', ok ? 'PASS' : 'FAIL',
+          `UA=${navigator.userAgent}\nJS platform=${jsPlat} ${high?.platformVersion || ''} (${high?.architecture || ''})\nHTTP sec-ch-ua-platform=${hdrPlat}\nHTTP device-memory=${echo.headers['device-memory'] || '(n/a)'}\nbrands=${JSON.stringify(navigator.userAgentData?.brands || [])}`,
+          { userAgent: navigator.userAgent, high, headers: echo.headers });
+      } catch (e) {
+        add('M1-ua-ch', 'User-Agent / Client Hints / HTTP Header 一致性', 'FAIL', String(e));
+      }
+
+      // 14. Screen / DPR / Timezone / Language / WebDriver (M4)
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const wd = navigator.webdriver;
+        const ok = wd === false && screen.width > 0 && screen.height > 0;
+        add('M4-screen-tz-wd', 'Screen / DPR / 时区 / 语言 / WebDriver', ok ? 'PASS' : 'FAIL',
+          `screen=${screen.width}×${screen.height} (avail=${screen.availWidth}×${screen.availHeight}), dpr=${window.devicePixelRatio}\ntimezone=${tz}, lang=${navigator.language}, languages=${JSON.stringify(navigator.languages)}\nwebdriver=${wd}`,
+          { screen: { w: screen.width, h: screen.height, aw: screen.availWidth, ah: screen.availHeight, dpr: window.devicePixelRatio }, tz, lang: navigator.language, webdriver: wd });
+      } catch (e) {
+        add('M4-screen-tz-wd', 'Screen / DPR / 时区 / 语言 / WebDriver', 'FAIL', String(e));
+      }
+
+      // 15. Font probe latency & CJK protection (M2)
+      try {
+        const t0 = performance.now();
+        const c = document.createElement('canvas');
+        const ctx = c.getContext('2d');
+        const fonts = ['Arial', 'PingFang SC', 'Helvetica Neue', 'Times New Roman', 'Courier New', 'Georgia', 'Verdana', 'Menlo', 'Segoe UI', 'Microsoft YaHei'];
+        const widths = {};
+        for (const f of fonts) {
+          ctx.font = `16px "${f}", monospace`;
+          widths[f] = Number(ctx.measureText('测试AaBb123').width.toFixed(3));
+        }
+        const elapsed = Number((performance.now() - t0).toFixed(2));
+        add('M2-fonts', '字体渲染耗时与测量', elapsed < 150 ? 'PASS' : 'WARN',
+          `10 种字体测量耗时 ${elapsed}ms\n${JSON.stringify(widths)}`, { elapsed, widths });
+      } catch (e) {
+        add('M2-fonts', '字体渲染耗时与测量', 'FAIL', String(e));
+      }
+
+      // 16. WebRTC ICE Candidate & Leak / Spoof Audit (Mode 2 & Mode 3)
+      try {
+        const webrtcResult = await new Promise((resolve) => {
+          const candidates = [];
+          let finished = false;
+          const pc = new RTCPeerConnection({
+            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+          });
+          const done = () => {
+            if (finished) return;
+            finished = true;
+            const sdp = pc.localDescription?.sdp || '';
+            try { pc.close(); } catch {}
+            resolve({ candidates, sdp });
+          };
+          const timer = setTimeout(done, 2200);
+          pc.onicecandidate = (ev) => {
+            if (ev.candidate) {
+              candidates.push({
+                address: ev.candidate.address || '',
+                type: ev.candidate.type || '',
+                protocol: ev.candidate.protocol || '',
+                port: ev.candidate.port || 0,
+                candidate: ev.candidate.candidate || '',
+              });
+            } else {
+              clearTimeout(timer);
+              done();
+            }
+          };
+          pc.createDataChannel('fp-audit');
+          pc.createOffer()
+            .then((offer) => pc.setLocalDescription(offer))
+            .catch(() => { clearTimeout(timer); done(); });
+        });
+        const isPrivateIp = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip);
+        const leakedLan = webrtcResult.candidates.filter((c) => c.type === 'host' && isPrivateIp(c.address));
+        const srflx = webrtcResult.candidates.filter((c) => c.type === 'srflx');
+        const hosts = webrtcResult.candidates.filter((c) => c.type === 'host');
+        const ok = leakedLan.length === 0;
+        const summaryLine = srflx.length
+          ? `srflx 公网候选: ${srflx.map((c) => `${c.address}:${c.port}`).join(', ')}`
+          : 'srflx 公网候选: 无（已拦截非代理直连 UDP，零真 IP 泄露）';
+        const hostLine = `host 本地候选: ${hosts.length ? hosts.map((c) => c.address || '(mDNS)').join(', ') : '无'}`;
+        add('M6-webrtc', 'WebRTC ICE 候选与防泄露状态', ok ? 'PASS' : 'WARN',
+          `${summaryLine}\n${hostLine}\nSDP 包含 srflx: ${/typ srflx/.test(webrtcResult.sdp)}`,
+          { srflx, hosts, leakedLan, hasSdpSrflx: /typ srflx/.test(webrtcResult.sdp) });
+      } catch (e) {
+        add('M6-webrtc', 'WebRTC ICE 候选与防泄露状态', 'WARN', String(e));
+      }
+
+      // 17. CSS matchMedia vs JS screen / DPR / color-gamut consistency (Batch 2 P0)
+      try {
+        const wOk = window.matchMedia(`(device-width: ${screen.width}px)`).matches;
+        const hOk = window.matchMedia(`(device-height: ${screen.height}px)`).matches;
+        const dprOk = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).matches ||
+                      window.matchMedia(`(min-resolution: ${window.devicePixelRatio - 0.01}dppx) and (max-resolution: ${window.devicePixelRatio + 0.01}dppx)`).matches;
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const isP3 = window.matchMedia('(color-gamut: p3)').matches;
+        const gamutOk = plat.includes('mac') ? true : (!isP3 && screen.colorDepth === 24);
+        const ok = wOk && hOk && dprOk && gamutOk;
+        add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域一致', ok ? 'PASS' : 'FAIL',
+          `device-width(${screen.width}px)=${wOk}, device-height(${screen.height}px)=${hOk}, dpr(${window.devicePixelRatio}dppx)=${dprOk}, colorDepth=${screen.colorDepth}, color-gamut:p3=${isP3}`,
+          { wOk, hOk, dprOk, gamutOk, isP3, colorDepth: screen.colorDepth });
+      } catch (e) {
+        add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域一致', 'FAIL', String(e));
+      }
+
+      // 18. speechSynthesis.getVoices() OS consistency & WebGL extension OS sanity (Batch 2 P0/P1)
+      try {
+        const voices = await new Promise((resolve) => {
+          const cur = speechSynthesis.getVoices();
+          if (cur && cur.length > 0) return resolve(cur);
+          const t = setTimeout(() => resolve(speechSynthesis.getVoices() || []), 600);
+          speechSynthesis.onvoiceschanged = () => {
+            clearTimeout(t);
+            resolve(speechSynthesis.getVoices() || []);
+          };
+        });
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const names = voices.map((v) => v.name);
+        const appleLeak = names.filter((n) => /\b(Samantha|Tingting|Eddy|Flo|Grandma|Shelley|Sandy|Reed|Mei-Jia|Sinji)\b/i.test(n));
+        const gl = document.createElement('canvas').getContext('webgl');
+        const exts = gl ? (gl.getSupportedExtensions() || []) : [];
+        const astcLeak = exts.includes('WEBGL_compressed_texture_astc') || exts.includes('WEBGL_compressed_texture_etc');
+        let ok = true;
+        if (plat.includes('win')) ok = appleLeak.length === 0 && !astcLeak && names.some((n) => /Microsoft/i.test(n));
+        else if (plat.includes('linux')) ok = appleLeak.length === 0 && !astcLeak;
+        add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', ok ? 'PASS' : 'FAIL',
+          `platform=${plat}, voices=${names.length} (${names.slice(0, 3).join(', ') || '空'}), ${plat.includes('mac') ? 'macOS语音' : 'Apple语音泄露'}=${appleLeak.length}, ${plat.includes('mac') ? 'Metal扩展' : 'Metal扩展泄露'}=${astcLeak}`,
+          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, astcLeak });
+      } catch (e) {
+        add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', 'WARN', String(e));
+      }
+
+      // 19. Web Worker vs Main Thread consistency (Batch 2 P2)
+      try {
+        const workerCode = `self.onmessage = () => {
+          let mtWidth = 0;
+          try {
+            const oc = new OffscreenCanvas(200, 50);
+            const octx = oc.getContext('2d');
+            octx.font = '16px Arial';
+            mtWidth = octx.measureText('Hello World 123').width;
+          } catch {}
+          self.postMessage({
+            ua: navigator.userAgent,
+            platform: navigator.platform,
+            hc: navigator.hardwareConcurrency,
+            dm: navigator.deviceMemory,
+            tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            mtWidth,
+          });
+        };`;
+        const blobUrl = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }));
+        const wData = await new Promise((resolve, reject) => {
+          const w = new Worker(blobUrl);
+          const t = setTimeout(() => { w.terminate(); reject(new Error('Worker timeout')); }, 3000);
+          w.onmessage = (ev) => { clearTimeout(t); w.terminate(); resolve(ev.data); };
+          w.onerror = (err) => { clearTimeout(t); w.terminate(); reject(err); };
+          w.postMessage('go');
+        });
+        URL.revokeObjectURL(blobUrl);
+        const mainTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const uaSame = wData.ua === navigator.userAgent;
+        const platSame = wData.platform === navigator.platform;
+        const hcSame = wData.hc === navigator.hardwareConcurrency;
+        const dmSame = wData.dm === navigator.deviceMemory;
+        const tzSame = wData.tz === mainTz;
+        const mtOk = wData.mtWidth > 50 && wData.mtWidth < 300;
+        const ok = uaSame && platSame && hcSame && dmSame && tzSame && mtOk;
+        add('M9-worker', 'Web Worker 与主线程指纹一致性', ok ? 'PASS' : 'FAIL',
+          `UA=${uaSame}, platform=${platSame}(${wData.platform}), hc=${hcSame}(${wData.hc}), dm=${dmSame}(${wData.dm}), tz=${tzSame}(${wData.tz}), OffscreenMeasureText=${wData.mtWidth.toFixed(2)}`,
+          wData);
+      } catch (e) {
+        add('M9-worker', 'Web Worker 与主线程指纹一致性', 'FAIL', String(e));
+      }
+
+      // 20. Intl default locale vs navigator.language & Worker Intl (P0-1)
+      try {
+        const navPrimary = (navigator.language || '').split('-')[0].toLowerCase();
+        const dateLoc = Intl.DateTimeFormat().resolvedOptions().locale;
+        const numLoc = Intl.NumberFormat().resolvedOptions().locale;
+        const datePrimary = dateLoc.split('-')[0].toLowerCase();
+        const numPrimary = numLoc.split('-')[0].toLowerCase();
+        const wCode = `self.onmessage=()=>self.postMessage({loc:Intl.DateTimeFormat().resolvedOptions().locale});`;
+        const wUrl = URL.createObjectURL(new Blob([wCode], { type: 'application/javascript' }));
+        const wLoc = await new Promise((resolve, reject) => {
+          const w = new Worker(wUrl);
+          const t = setTimeout(() => { w.terminate(); reject(new Error('timeout')); }, 2500);
+          w.onmessage = (e) => { clearTimeout(t); w.terminate(); resolve(e.data.loc); };
+          w.onerror = (e) => { clearTimeout(t); w.terminate(); reject(e); };
+          w.postMessage(1);
+        });
+        URL.revokeObjectURL(wUrl);
+        const ok = datePrimary === navPrimary && numPrimary === navPrimary && wLoc.split('-')[0].toLowerCase() === navPrimary;
+        add('M10-intl-locale', 'Intl 默认区域语言与 navigator.language 一致', ok ? 'PASS' : 'FAIL',
+          `navigator.language=${navigator.language}, DateTimeFormat=${dateLoc}, NumberFormat=${numLoc}, WorkerIntl=${wLoc}`,
+          { navLang: navigator.language, dateLoc, numLoc, wLoc });
+      } catch (e) {
+        add('M10-intl-locale', 'Intl 默认区域语言与 navigator.language 一致', 'FAIL', String(e));
+      }
+
+      // 21. Cross-OS Font Isolation & Target Font Presence (P0-2)
+      try {
+        const c = document.createElement('canvas');
+        const ctx = c.getContext('2d');
+        const txt = 'mmmmmmmmmmlli测试AaBb123';
+        ctx.font = '72px monospace'; const baseMono = ctx.measureText(txt).width;
+        ctx.font = '72px sans-serif'; const baseSans = ctx.measureText(txt).width;
+        const hasFont = (name) => {
+          ctx.font = `72px "${name}", monospace`; const wm = ctx.measureText(txt).width;
+          ctx.font = `72px "${name}", sans-serif`; const ws = ctx.measureText(txt).width;
+          return wm !== baseMono || ws !== baseSans;
+        };
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const macOnly = ['PingFang SC', 'Hiragino Sans GB', 'Menlo', 'Monaco', 'Lucida Grande', 'Helvetica Neue'];
+        const winCore = ['Segoe UI', 'Calibri', 'Consolas', 'Microsoft YaHei', 'SimSun'];
+        const macPresent = macOnly.filter(hasFont);
+        const winPresent = winCore.filter(hasFont);
+        const testLocalFace = async (name) => {
+          try {
+            const ff = new FontFace('AuditLocal_' + name.replace(/[^a-zA-Z0-9]/g, ''), `local("${name}")`);
+            await ff.load();
+            return ff.status === 'loaded';
+          } catch { return false; }
+        };
+        const localYaHei = await testLocalFace('Microsoft YaHei');
+        const localPingFang = await testLocalFace('PingFang SC');
+        let ok = true;
+        if (plat.includes('win')) {
+          ok = macPresent.length === 0 && winPresent.length === winCore.length && localYaHei && !localPingFang;
+        } else if (plat.includes('linux')) {
+          ok = macPresent.length === 0 && hasFont('Ubuntu') && hasFont('DejaVu Sans') && !localPingFang;
+        } else if (plat.includes('mac')) {
+          ok = macPresent.length >= 4 && winPresent.length === 0;
+        }
+        add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', ok ? 'PASS' : 'FAIL',
+          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Microsoft YaHei=${localYaHei}, PingFang SC=${localPingFang}`,
+          { plat, macPresent, winPresent, localYaHei, localPingFang });
+      } catch (e) {
+        add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', 'FAIL', String(e));
+      }
+
+      // 22. WebGL WEBGL_debug_shaders Metal Source Leak Protection (P0-3)
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        const ext = gl.getExtension('WEBGL_debug_shaders');
+        let translated = '';
+        if (ext) {
+          const vs = gl.createShader(gl.VERTEX_SHADER);
+          gl.shaderSource(vs, 'void main(){ gl_Position = vec4(0.0); }');
+          gl.compileShader(vs);
+          translated = ext.getTranslatedShaderSource(vs) || '';
+        }
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const leaksMetal = /metal_stdlib/i.test(translated);
+        const ok = plat.includes('mac') ? true : !leaksMetal;
+        add('M12-webgl-debug-shaders', 'WebGL Debug Shaders 无宿主机 Metal 源码泄露', ok ? 'PASS' : 'FAIL',
+          `ext=${Boolean(ext)}, translatedLen=${translated.length}, leaksMetal=${leaksMetal}`,
+          { hasExt: Boolean(ext), len: translated.length, leaksMetal });
+      } catch (e) {
+        add('M12-webgl-debug-shaders', 'WebGL Debug Shaders 无宿主机 Metal 源码泄露', 'FAIL', String(e));
+      }
+
+      // 23. WebGPU Cross-OS Features & Limits Consistency (P0-4)
+      try {
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        if (!navigator.gpu) {
+          add('M13-webgpu-features', 'WebGPU Features & Limits 跨系统一致', 'WARN', 'navigator.gpu 不可用');
+        } else {
+          const adapter = await navigator.gpu.requestAdapter();
+          const feats = adapter ? [...adapter.features] : [];
+          const hasAstcOrEtc = feats.includes('texture-compression-astc') || feats.includes('texture-compression-etc2');
+          const colorBytes = adapter?.limits?.maxColorAttachmentBytesPerSample ?? 0;
+          const ok = plat.includes('mac') ? Boolean(adapter) : (!hasAstcOrEtc && colorBytes <= 64);
+          add('M13-webgpu-features', 'WebGPU Features & Limits 跨系统一致', ok ? 'PASS' : 'FAIL',
+            `platform=${plat}, featuresCount=${feats.length}, astc/etc2=${hasAstcOrEtc}, maxColorAttachmentBytesPerSample=${colorBytes}`,
+            { plat, hasAstcOrEtc, colorBytes });
+        }
+      } catch (e) {
+        add('M13-webgpu-features', 'WebGPU Features & Limits 跨系统一致', 'WARN', String(e));
+      }
+
+      // 24. HTTP Sec-CH-DPR / Scrollbar Width / Battery / Screen Geometry (P0-5 & P1-3/4/5)
+      try {
+        const echo = await fetch('/api/echo-headers').then((r) => r.json());
+        const hdrDprRaw = echo.headers['sec-ch-dpr'] || echo.headers['dpr'] || '';
+        const hdrDpr = hdrDprRaw ? Number(hdrDprRaw) : null;
+        const dprMatch = hdrDpr === null || Math.abs(hdrDpr - window.devicePixelRatio) < 0.02;
+
+        // Measure unstyled browser default scrollbar width inside a clean blank iframe
+        // (isolated from audit.html's custom ::-webkit-scrollbar UI styling).
+        const sbFrame = document.createElement('iframe');
+        sbFrame.style.cssText = 'position:absolute;top:-9999px;width:120px;height:120px;border:0;';
+        document.body.appendChild(sbFrame);
+        const sbDoc = sbFrame.contentDocument;
+        const sbDiv = sbDoc.createElement('div');
+        sbDiv.style.cssText = 'width:100px;height:100px;overflow:scroll;';
+        sbDoc.body.appendChild(sbDiv);
+        const sbWidth = sbDiv.offsetWidth - sbDiv.clientWidth;
+        sbFrame.remove();
+
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const sbOk = plat.includes('mac') ? true : sbWidth >= 12;
+        const boundsOk = window.outerWidth <= screen.width && window.outerHeight <= screen.height && screen.isExtended === false;
+
+        let batteryOk = true;
+        let batteryStr = 'n/a';
+        if (navigator.getBattery) {
+          const b = await navigator.getBattery();
+          batteryOk = b.charging === true && b.level === 1 && b.chargingTime === 0 && b.dischargingTime === Infinity;
+          batteryStr = `charging=${b.charging}, level=${b.level}, dischargingTime=${b.dischargingTime}`;
+        }
+
+        const ok = dprMatch && sbOk && boundsOk && batteryOk;
+        add('M14-dpr-scrollbar-battery', 'HTTP Sec-CH-DPR / 滚动条 / 窗口边界 / 电池防关联', ok ? 'PASS' : 'FAIL',
+          `HTTP Sec-CH-DPR=${hdrDprRaw || '(n/a)'} vs JS dpr=${window.devicePixelRatio} (match=${dprMatch})\nscrollbarWidth=${sbWidth}px (ok=${sbOk}), outer=${window.outerWidth}×${window.outerHeight} <= screen=${screen.width}×${screen.height}, isExtended=${screen.isExtended}\nbattery: ${batteryStr}`,
+          { hdrDpr, jsDpr: window.devicePixelRatio, sbWidth, boundsOk, batteryOk });
+      } catch (e) {
+        add('M14-dpr-scrollbar-battery', 'HTTP Sec-CH-DPR / 滚动条 / 窗口边界 / 电池防关联', 'FAIL', String(e));
+      }
+
+      // 25. Anti-Lie-Detectors: Audio Constant-DC + ClientRects Fixed(0,0) + Live AudioContext Latency (P1-1 & P1-2)
+      try {
+        const oac = new OfflineAudioContext(1, 128, 44100);
+        const csrc = oac.createConstantSource();
+        csrc.offset.value = 1.0;
+        csrc.connect(oac.destination);
+        csrc.start(0);
+        const abuf = await oac.startRendering();
+        const dcVal = abuf.getChannelData(0)[0];
+        const dcExact = dcVal === 1.0;
+
+        const fixed = document.createElement('div');
+        fixed.style.cssText = 'position:fixed;top:0;left:0;width:100px;height:50px;pointer-events:none;opacity:0;';
+        document.body.appendChild(fixed);
+        const rf = fixed.getBoundingClientRect();
+        fixed.remove();
+        const fixedExact = rf.x === 0 && rf.y === 0;
+
+        let baseLatency = null;
+        try {
+          const ac = new AudioContext();
+          baseLatency = ac.baseLatency;
+          await ac.close();
+        } catch {}
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const latencyOk = plat.includes('mac') || baseLatency === null ? true : Math.abs(baseLatency - 0.01) < 0.002;
+
+        const ok = dcExact && fixedExact && latencyOk;
+        add('M15-lie-detectors', '抗测谎校验 (Audio 直流 / Fixed 零点 / 实时延迟)', ok ? 'PASS' : 'FAIL',
+          `ConstantSource(1.0)=${dcVal} (exact=${dcExact})\nfixed(0,0)=(${rf.x}, ${rf.y}) (exact=${fixedExact})\nAudioContext.baseLatency=${baseLatency} (osOk=${latencyOk})`,
+          { dcVal, dcExact, fixedX: rf.x, fixedY: rf.y, fixedExact, baseLatency, latencyOk });
+      } catch (e) {
+        add('M15-lie-detectors', '抗测谎校验 (Audio 直流 / Fixed 零点 / 实时延迟)', 'FAIL', String(e));
+      }
+
+      // 26. WebGL2 PBO (PIXEL_PACK_BUFFER) vs CPU readPixels Consistency
+      try {
+        const c = document.createElement('canvas'); c.width = 48; c.height = 48;
+        const gl = c.getContext('webgl2', { preserveDrawingBuffer: true });
+        if (!gl) {
+          add('M16-webgl2-pbo', 'WebGL2 PBO 与 CPU readPixels 0 差异一致', 'WARN', 'webgl2 不可用');
+        } else {
+          const vs = gl.createShader(gl.VERTEX_SHADER);
+          gl.shaderSource(vs, '#version 300 es\nin vec2 p; out vec2 v; void main(){ v=p*0.5+0.5; gl_Position=vec4(p,0,1); }');
+          gl.compileShader(vs);
+          const fs = gl.createShader(gl.FRAGMENT_SHADER);
+          gl.shaderSource(fs, '#version 300 es\nprecision highp float; in vec2 v; out vec4 o; void main(){ o=vec4(v.x, v.y, 0.5, 1.0); }');
+          gl.compileShader(fs);
+          const prog = gl.createProgram();
+          gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog); gl.useProgram(prog);
+          const vb = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(prog, 'p');
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+          const cpuBuf = new Uint8Array(48 * 48 * 4);
+          gl.readPixels(0, 0, 48, 48, gl.RGBA, gl.UNSIGNED_BYTE, cpuBuf);
+
+          const pbo = gl.createBuffer();
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+          gl.bufferData(gl.PIXEL_PACK_BUFFER, 48 * 48 * 4, gl.STREAM_READ);
+          gl.readPixels(0, 0, 48, 48, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+          const pboBuf = new Uint8Array(48 * 48 * 4);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pboBuf);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+          let diffs = 0;
+          for (let i = 0; i < cpuBuf.length; i++) if (cpuBuf[i] !== pboBuf[i]) diffs++;
+          add('M16-webgl2-pbo', 'WebGL2 PBO 与 CPU readPixels 0 差异一致', diffs === 0 ? 'PASS' : 'FAIL',
+            `pixels=48×48, pboVsCpuDiffs=${diffs} bytes`, { diffs });
+        }
+      } catch (e) {
+        add('M16-webgl2-pbo', 'WebGL2 PBO 与 CPU readPixels 0 差异一致', 'FAIL', String(e));
+      }
+
+      // 27. Canvas 2D putImageData -> getImageData & toDataURL Anti-Lie-Detector
+      try {
+        const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+        const ctx = c.getContext('2d');
+        const src = ctx.createImageData(32, 32);
+        for (let y = 0; y < 32; y++) {
+          for (let x = 0; x < 32; x++) {
+            const i = (y * 32 + x) * 4;
+            src.data[i] = (x * 7 + y * 3) & 255;
+            src.data[i + 1] = (x * 5 + y * 11) & 255;
+            src.data[i + 2] = (x * 13 + y * 2) & 255;
+            src.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(src, 0, 0);
+        const out = ctx.getImageData(0, 0, 32, 32);
+        let diffs = 0;
+        for (let i = 0; i < src.data.length; i++) if (src.data[i] !== out.data[i]) diffs++;
+        add('M17-canvas-putimagedata', 'Canvas putImageData 已知像素回环 0 篡改', diffs === 0 ? 'PASS' : 'FAIL',
+          `pixels=32×32, putImageDataRoundTripDiffs=${diffs} bytes`, { diffs });
+      } catch (e) {
+        add('M17-canvas-putimagedata', 'Canvas putImageData 已知像素回环 0 篡改', 'FAIL', String(e));
+      }
+
+      lastChecks = checks;
+      const elapsedMs = Math.round(performance.now() - tStart);
+      const pass = checks.filter((c) => c.status === 'PASS').length;
+      const fail = checks.filter((c) => c.status === 'FAIL').length;
+      const warn = checks.filter((c) => c.status === 'WARN').length;
+
+      const ratio = checks.length ? pass / checks.length : 0;
+      const ring = document.getElementById('scoreRingFill');
+      ring.style.strokeDasharray = String(RING_CIRCUMFERENCE.toFixed(1));
+      ring.style.strokeDashoffset = String((RING_CIRCUMFERENCE * (1 - ratio)).toFixed(1));
+      ring.style.stroke = fail > 0 ? 'var(--red)' : warn > 0 ? 'var(--amber)' : 'var(--green)';
+
+      const scoreEl = document.getElementById('scoreBadge');
+      scoreEl.textContent = `${pass}/${checks.length}`;
+      scoreEl.style.color = fail > 0 ? 'var(--red)' : warn > 0 ? 'var(--amber)' : 'var(--green)';
+
+      document.getElementById('summaryText').textContent = fail === 0 && warn === 0
+        ? '全部指纹隐蔽性与防泄露检测均已通过'
+        : fail === 0
+          ? `通过 ${pass} 项，有 ${warn} 项提示可进一步检查`
+          : `发现 ${fail} 项未通过，请展开下方详情排查`;
+
+      document.getElementById('summaryPills').innerHTML = `
+        <span class="pill pill-live pill-mono">PASS ${pass}</span>
+        ${warn > 0 ? `<span class="pill pill-warn pill-mono">WARN ${warn}</span>` : ''}
+        ${fail > 0 ? `<span class="pill pill-fail pill-mono">FAIL ${fail}</span>` : ''}
+        <span class="pill pill-mono">耗时 ${elapsedMs}ms</span>
+      `;
+
+      renderChecks();
+
+      const report = {
+        profileId: new URLSearchParams(location.search).get('profileId') || 'latest',
+        timestamp: new Date().toISOString(),
+        summary: { pass, warn, fail, total: checks.length },
+        checks,
+      };
+      document.getElementById('jsonReport').textContent = JSON.stringify(report, null, 2);
+
+      // Post back to server for automated verification & profile card badge update
+      fetch('/api/audit-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(report),
+      }).catch(() => {});
+    }
+
+    async function loadProfileIdentity() {
+      const profileId = new URLSearchParams(location.search).get('profileId');
+      const isAntigravityOrOther = /Antigravity\//i.test(navigator.userAgent) ||
+        (!/Chrome\/148\./.test(navigator.userAgent) && !profileId);
+      if (isAntigravityOrOther) {
+        const warn = document.getElementById('hostWarnBanner');
+        warn.classList.remove('hidden');
+        warn.innerHTML = `<strong>提示：</strong>你当前是在宿主机/外部浏览器（<code class="mono">${esc(navigator.userAgent)}</code>）中打开本页，而非自编译的 Fingerprint Chromium 148 实例。要检测特定指纹环境，请返回 <a href="/" style="color:var(--accent);font-weight:600;">管理台</a> 并点击对应环境卡片上的 <strong>「自检 / 启动并自检」</strong> 按钮，系统会直接在该环境窗口内打开此页。`;
+      }
+      if (!profileId) return;
+      try {
+        const res = await fetch(`/api/profiles/${encodeURIComponent(profileId)}`);
+        if (!res.ok) return;
+        const p = await res.json();
+        const label = p.windowLabel || p.name || profileId;
+        document.title = `${label} · 指纹自检实验室`;
+        const banner = document.getElementById('envBanner');
+        banner.style.borderLeftColor = p.color || '#3b82f6';
+        banner.classList.remove('hidden');
+        banner.innerHTML = `
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+            <span class="slot-tag" style="background:${esc(p.color || '#3b82f6')}">#${esc(p.slotNumber || '?')}</span>
+            <strong style="font-size:14.5px;">${esc(p.name)}</strong>
+            <span class="pill">${esc(p.group || '默认分组')}</span>
+            <span class="pill pill-os">${esc(p.platform)} ${esc(p.platformVersion || 'auto')} · ${esc(p.brand || 'Chrome')}</span>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--text-muted);">
+            Seed ${esc(p.fingerprint)}${p.runtime?.running ? ` · PID ${esc(p.runtime.pid)} · CDP :${esc(p.runtime.cdpPort)}` : ''} · 时区 ${esc(p.timezone || '系统')}
+          </div>
+        `;
+      } catch {}
+    }
+
+    applyAuditTheme(localStorage.getItem('fp_theme') || 'dark');
+    document.getElementById('btnAuditTheme').addEventListener('click', () => {
+      const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+      applyAuditTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+    document.getElementById('auditFilter').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-filter]');
+      if (!btn) return;
+      currentFilter = btn.dataset.filter;
+      document.querySelectorAll('#auditFilter button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.filter === currentFilter);
+      });
+      renderChecks();
+    });
+    document.getElementById('btnRerun').addEventListener('click', () => {
+      runAudit().then(() => showToast('已完成新一轮 27 项指纹自检'));
+    });
+    document.getElementById('btnCopyJson').addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      navigator.clipboard.writeText(document.getElementById('jsonReport').textContent)
+        .then(() => showToast('已复制完整 JSON 报告'))
+        .catch(() => {});
+    });
+
+    loadProfileIdentity();
+    runAudit();
+  </script>
+</body>
+</html>

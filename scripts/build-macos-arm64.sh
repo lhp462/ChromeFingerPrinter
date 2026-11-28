@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+export PATH="/opt/homebrew/bin:$PATH"
+
+STUDIO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MACOS_BUILD="$STUDIO_ROOT/macos-build"
+SRC_DIR="$MACOS_BUILD/build/src"
+MAIN_REPO="$MACOS_BUILD/ungoogled-chromium"
+OVERLAY_DIR="$STUDIO_ROOT/scripts/src_overlay"
+BUILD_LOG="$MACOS_BUILD/build.log"
+# Default to 3 parallel jobs to avoid OOM/swap thrashing on 16-18GB Apple Silicon Macs
+JOBS="${JOBS:-3}"
+
+PHASE="${1:-all}"
+
+log() {
+  echo "[$(date '+%H:%M:%S')] $*" | tee -a "$BUILD_LOG"
+}
+
+run_prepare() {
+  log "=== Phase 1: Prune binaries, apply patches, domain substitution ==="
+  mkdir -p "$SRC_DIR/out/Default"
+  python3 "$MAIN_REPO/utils/prune_binaries.py" "$SRC_DIR" "$MAIN_REPO/pruning.list"
+  python3 "$MAIN_REPO/utils/patches.py" apply "$SRC_DIR" "$MAIN_REPO/patches" "$MACOS_BUILD/patches"
+  python3 "$MAIN_REPO/utils/domain_substitution.py" apply \
+    -r "$MAIN_REPO/domain_regex.list" \
+    -f "$MAIN_REPO/domain_substitution.list" \
+    "$SRC_DIR"
+
+  cat "$MAIN_REPO/flags.gn" "$MACOS_BUILD/flags.macos.gn" > "$SRC_DIR/out/Default/args.gn"
+  cat >> "$SRC_DIR/out/Default/args.gn" <<'EOF'
+
+# Local Apple Silicon (arm64) build optimizations
+target_cpu = "arm64"
+is_debug = false
+is_official_build = false
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+use_thin_lto = false
+devtools_skip_typecheck = false
+EOF
+  log "Generated $SRC_DIR/out/Default/args.gn"
+}
+
+run_overlay() {
+  log "=== Phase 1.5: Apply C++ fingerprint kernel overlay from $OVERLAY_DIR ==="
+  if [[ ! -d "$SRC_DIR" ]]; then
+    echo "Error: Chromium source directory not found at $SRC_DIR" >&2
+    exit 1
+  fi
+  cp -R "$OVERLAY_DIR"/. "$SRC_DIR"/
+  log "Applied $(find "$OVERLAY_DIR" -type f | wc -l | tr -d ' ') overlay files into $SRC_DIR"
+}
+
+run_gn() {
+  log "=== Phase 2: Bootstrap GN, build bindgen, and run gn gen ==="
+  cd "$SRC_DIR"
+  if [[ ! -x out/Default/gn ]]; then
+    ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles
+  fi
+  if [[ ! -x third_party/rust-toolchain/bin/bindgen ]]; then
+    DEVELOPER_DIR="/Library/Developer/CommandLineTools" ./tools/rust/build_bindgen.py --skip-test
+  fi
+  ./out/Default/gn gen out/Default --fail-on-unused-args
+  log "gn gen completed successfully"
+}
+
+run_compile() {
+  log "=== Phase 3: Compile chrome with nice -n 15 ninja -j$JOBS ==="
+  cd "$SRC_DIR"
+  touch out/Default/.metadata_never_index || true
+  nice -n 15 ninja -C out/Default -j"$JOBS" chrome 2>&1 | tee -a "$BUILD_LOG"
+  log "=== Phase 4: Clear extended attributes and ad-hoc sign Chromium.app ==="
+  xattr -cs out/Default/Chromium.app || true
+  codesign --force --deep --sign - out/Default/Chromium.app
+  log "Build complete: $SRC_DIR/out/Default/Chromium.app"
+}
+
+case "$PHASE" in
+  prepare) run_prepare ;;
+  overlay) run_overlay ;;
+  gn)      run_gn ;;
+  compile) run_compile ;;
+  all)
+    run_prepare
+    run_overlay
+    run_gn
+    run_compile
+    ;;
+  *)
+    echo "Usage: $0 [prepare|overlay|gn|compile|all]"
+    exit 1
+    ;;
+esac
