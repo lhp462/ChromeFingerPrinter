@@ -1060,6 +1060,21 @@ async function stopProfile(profileId) {
       if (!closedGracefully && inst.pid) {
         await execFileText('taskkill', ['/PID', String(inst.pid), '/T'], 3000);
       }
+      if (inst.reattached && inst.pid) {
+        // Reattached processes have no ChildProcess 'exit' event; poll briefly so UI updates promptly.
+        for (let i = 0; i < 10; i++) {
+          if (!isPidAlive(inst.pid)) {
+            if (inst.relay) {
+              inst.relay.close();
+              inst.relay = null;
+            }
+            runningInstances.delete(profileId);
+            broadcastEvent('status', { profileId, running: false });
+            return true;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
       setTimeout(async () => {
         if (runningInstances.has(profileId)) {
           if (inst.pid && isPidAlive(inst.pid)) {
@@ -1115,8 +1130,26 @@ function isPidAlive(pid) {
 }
 
 function extractUserDataDirFromCmd(cmd) {
-  const m = cmd.match(/--user-data-dir=(?:"([^"]+)"|'([^']+)'|([^\s]+))/);
-  return m ? (m[1] || m[2] || m[3] || '') : '';
+  if (!cmd) return '';
+  // Windows CreateProcess/libuv quotes entire arguments with spaces as "--user-data-dir=C:\My Path\...",
+  // whereas shells/POSIX may quote only the value as --user-data-dir="...". Handle both cleanly.
+  const m = cmd.match(
+    /(?:"--user-data-dir=([^"]+)"|'--user-data-dir=([^']+)'|--user-data-dir=(?:"([^"]+)"|'([^']+)'|([^\s"]+)))/
+  );
+  return m ? (m[1] || m[2] || m[3] || m[4] || m[5] || '') : '';
+}
+
+function pruneDeadReattachedInstances() {
+  for (const [profileId, inst] of runningInstances) {
+    if (inst.reattached && inst.pid && !isPidAlive(inst.pid)) {
+      if (inst.relay) {
+        inst.relay.close();
+        inst.relay = null;
+      }
+      runningInstances.delete(profileId);
+      broadcastEvent('status', { profileId, running: false });
+    }
+  }
 }
 
 async function reattachRunningInstances() {
@@ -1457,7 +1490,7 @@ function sendJson(res, status, data) {
 async function serveStatic(res, relPath) {
   const safePath = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
   const fullPath = path.join(PUBLIC_DIR, safePath);
-  if (!fullPath.startsWith(PUBLIC_DIR)) {
+  if (!isPathInsideDir(fullPath, PUBLIC_DIR)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -1762,6 +1795,7 @@ const server = http.createServer(async (req, res) => {
 
     // Profiles list
     if (method === 'GET' && pathname === '/api/profiles') {
+      pruneDeadReattachedInstances();
       const profiles = await getProfiles();
       const metricsMap = await collectProcessTreeMetrics();
       const enriched = await Promise.all(
@@ -1826,6 +1860,7 @@ const server = http.createServer(async (req, res) => {
       const slotNumber = idx + 1;
 
       if (!action && method === 'GET') {
+        pruneDeadReattachedInstances();
         const inst = runningInstances.get(id);
         const audit = latestAuditReports.get(id) || null;
         const proxyKey = String(profile.proxyServer || '').trim();

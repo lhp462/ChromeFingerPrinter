@@ -90,7 +90,7 @@ cd ChromeFingerPrinter
   2. 将压缩包解压到仓库根目录，确保路径为 `ChromeFingerPrinter/chrome-win64/chrome.exe`（压缩包内自带 `chrome-win64/` 顶层目录，直接解压至项目根即可）。
   3. 也可解压至任意目录，随后在 WebUI **「内核与全局设置」** 中手动指定 `chrome.exe` 路径。
 
-  > **SHA-256 校验值**：`4ebfb315a82fe349456b3832ba38a30f96fc0f93fef1f83aad2772dd9083545b`
+  > **SHA-256 校验值**：`b7c4c9bb3ac65d21ce68e24d4bf46962f3c489ff0a988c5d7ce0b7cb7864f11b`
 
 - **macOS 用户**：参考下方 [macOS Apple Silicon (arm64)](#macos-apple-silicon-arm64) 章节完成编译，产物位于 `macos-build/build/src/out/Default/Chromium.app`。
 

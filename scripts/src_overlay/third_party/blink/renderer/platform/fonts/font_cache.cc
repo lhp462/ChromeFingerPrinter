@@ -229,15 +229,17 @@ static const char* PickSemanticHostFont(std::string_view requested,
                         lower.find("constantia") != std::string::npos ||
                         lower.find("roman") != std::string::npos ||
                         lower.find("sitka") != std::string::npos;
-  const bool is_kr = lower.find("malgun") != std::string::npos ||
-                     lower.find("applegothic") != std::string::npos ||
-                     lower.find("apple sd gothic") != std::string::npos;
-  const bool is_jp = !is_kr && (lower.find("hiragino") != std::string::npos ||
-                                lower.find("yugothic") != std::string::npos ||
-                                lower.find("yu gothic") != std::string::npos ||
-                                lower.find("yumincho") != std::string::npos ||
-                                lower.find("ms gothic") != std::string::npos);
-  const bool is_cjk = !is_kr && !is_jp &&
+  const bool is_emoji = lower.find("emoji") != std::string::npos;
+  const bool is_kr = !is_emoji && (lower.find("malgun") != std::string::npos ||
+                                   lower.find("applegothic") != std::string::npos ||
+                                   lower.find("apple sd gothic") != std::string::npos);
+  const bool is_jp = !is_emoji && !is_kr &&
+                     (lower.find("hiragino") != std::string::npos ||
+                      lower.find("yugothic") != std::string::npos ||
+                      lower.find("yu gothic") != std::string::npos ||
+                      lower.find("yumincho") != std::string::npos ||
+                      lower.find("ms gothic") != std::string::npos);
+  const bool is_cjk = !is_emoji && !is_kr && !is_jp &&
                       (lower.find("yahei") != std::string::npos ||
                        lower.find("simsun") != std::string::npos ||
                        lower.find("simhei") != std::string::npos ||
@@ -263,6 +265,7 @@ static const char* PickSemanticHostFont(std::string_view requested,
   static constexpr std::array<const char*, 2> kJp = {
       "Hiragino Sans", "Hiragino Kaku Gothic ProN"};
   static constexpr std::array<const char*, 1> kKr = {"Apple SD Gothic Neo"};
+  static constexpr const char* kEmoji = "Apple Color Emoji";
   static constexpr std::array<const char*, 6> kSans = {
       "Avenir", "Gill Sans", "Optima", "Geneva", "Trebuchet MS", "Verdana"};
 #elif BUILDFLAG(IS_WIN)
@@ -281,6 +284,7 @@ static const char* PickSemanticHostFont(std::string_view requested,
   static constexpr std::array<const char*, 2> kJp = {
       "Yu Gothic", "Microsoft YaHei"};
   static constexpr std::array<const char*, 1> kKr = {"Malgun Gothic"};
+  static constexpr const char* kEmoji = "Segoe UI Emoji";
   static constexpr std::array<const char*, 6> kSans = {
       "Segoe UI", "Calibri", "Tahoma", "Verdana", "Trebuchet MS", "Candara"};
 #else
@@ -294,9 +298,11 @@ static const char* PickSemanticHostFont(std::string_view requested,
       "Noto Sans", "DejaVu Sans"};
   static constexpr std::array<const char*, 2> kKr = {
       "Noto Sans", "DejaVu Sans"};
+  static constexpr const char* kEmoji = "Noto Color Emoji";
   static constexpr std::array<const char*, 4> kSans = {
       "DejaVu Sans", "Liberation Sans", "Ubuntu", "Noto Sans"};
 #endif
+  if (is_emoji) return kEmoji;
   if (is_mono) return kMono[static_cast<size_t>(hash % kMono.size())];
   if (is_kr) return kKr[static_cast<size_t>(hash % kKr.size())];
   if (is_jp) return kJp[static_cast<size_t>(hash % kJp.size())];

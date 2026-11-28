@@ -241,6 +241,47 @@ def patch_scrollbar_theme_aura_cc(text: str) -> tuple[str, str]:
     return text, "patched"
 
 
+def patch_scrollbar_theme_fluent_cc(text: str) -> tuple[str, str]:
+    """Windows 11 uses ScrollbarThemeFluent (which overrides ScrollbarThemeAura::ScrollbarThickness).
+    Return 0 thickness when spoofing macOS on Windows so offsetWidth - clientWidth == 0px."""
+    if "components/ungoogled/fingerprint_config.h" in text:
+        return text, "already"
+    inc_m = re.search(r'(#include "third_party/blink/renderer/core/scroll/scrollbar_theme_fluent\.h"\s*\n)', text)
+    fn_m = re.search(
+        r"(int ScrollbarThemeFluent::ScrollbarThickness\([^)]*\)\s*const\s*\{\s*\n)",
+        text,
+    )
+    thumb_anchor = (
+        "  const int scrollbar_thickness =\n"
+        "      ScrollbarThickness(scale_from_dip, scrollbar_width);\n"
+    )
+    if not inc_m or not fn_m or thumb_anchor not in text:
+        return text, "no-match"
+    text = (
+        text[: inc_m.end()]
+        + '#include "components/ungoogled/fingerprint_config.h"\n'
+        + text[inc_m.end() :]
+    )
+    fn_m = re.search(
+        r"(int ScrollbarThemeFluent::ScrollbarThickness\([^)]*\)\s*const\s*\{\s*\n)",
+        text,
+    )
+    hook = (
+        "  const auto& fp_cfg = ungoogled::fingerprint::FingerprintConfig::Get();\n"
+        "  if (!fp_cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&\n"
+        "      fp_cfg.has_platform_override() && fp_cfg.platform() == \"macos\") {\n"
+        "    return 0;\n"
+        "  }\n"
+    )
+    text = text[: fn_m.end()] + hook + text[fn_m.end() :]
+    text = text.replace(
+        thumb_anchor,
+        thumb_anchor + "  if (scrollbar_thickness == 0) return 0;\n",
+        1,
+    )
+    return text, "patched"
+
+
 def patch_font_selector_cc(text: str) -> tuple[str, str]:
     if "components/ungoogled/fingerprint_config.h" in text:
         return text, "already"
@@ -396,6 +437,12 @@ def main() -> int:
         src / "third_party/blink/renderer/core/scroll/scrollbar_theme_aura.cc",
         patch_scrollbar_theme_aura_cc,
         "scrollbar_theme_aura.cc (macOS 0px overlay scrollbar when spoofing macOS on Windows)",
+        args.dry_run,
+    ))
+    results.append(patch_file(
+        src / "third_party/blink/renderer/core/scroll/scrollbar_theme_fluent.cc",
+        patch_scrollbar_theme_fluent_cc,
+        "scrollbar_theme_fluent.cc (Win11 Fluent 0px scrollbar when spoofing macOS on Windows)",
         args.dry_run,
     ))
     results.append(patch_file(
