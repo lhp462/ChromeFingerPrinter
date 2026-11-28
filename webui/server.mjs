@@ -45,6 +45,8 @@ const CANDIDATE_BINARIES = IS_WIN
   : IS_MAC
     ? [
         path.join(STUDIO_ROOT, 'macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium'),
+        path.join(STUDIO_ROOT, 'chrome-macos-arm64/Chromium.app/Contents/MacOS/Chromium'),
+        path.join(STUDIO_ROOT, 'Chromium.app/Contents/MacOS/Chromium'),
         '/Applications/Chromium.app/Contents/MacOS/Chromium',
         path.join(os.homedir(), 'Applications/Chromium.app/Contents/MacOS/Chromium'),
       ]

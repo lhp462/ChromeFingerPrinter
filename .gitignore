@@ -3,6 +3,9 @@ macos-build/
 windows-build/
 linux-build/
 chrome-win64/
+chrome-macos-arm64/
+Chromium.app/
+dist/
 
 # Runtime WebUI data (contains local profiles, proxy credentials, settings, and Chromium user-data dirs)
 webui/data/
