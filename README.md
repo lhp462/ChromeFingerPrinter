@@ -2,13 +2,13 @@
 
 [![Chromium](https://img.shields.io/badge/Chromium-148.0.7778.215-4285F4?logo=googlechrome&logoColor=white)](https://www.chromium.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64-111827)](#平台支持矩阵)
-[![Release](https://img.shields.io/badge/Release-v148.0.7778.215%20(Win64%20Portable)-2563EB?logo=github)](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215)
+[![Release](https://img.shields.io/badge/Release-v148.0.7778.215%20(Win64%20%7C%20macOS%20arm64)-2563EB?logo=github)](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215)
 [![Node.js](https://img.shields.io/badge/WebUI-Node.js%20%E2%89%A5%2020%20(%E9%9B%B6%E4%BE%9D%E8%B5%96)-339933?logo=nodedotjs&logoColor=white)](#webui-管理控制台)
 [![Audit](https://img.shields.io/badge/Audit%20Lab-81%2F81%20PASS%20(27%C3%973)-10B981)](#自动化测试与红队实测报告)
 
 **ChromeFingerPrinter** 是一套面向 **Windows (`x64`) 与 macOS Apple Silicon (`arm64`)** 深度定制的 **C++ 内核级反检测指纹浏览器套件**。区别于基于扩展或页面脚本注入的方案，本项目将全部指纹一致性与反测谎逻辑下沉至 Chromium 148 的 Blink / V8 / Content / Embedder C++ 源码层，并配套零依赖桌面级 WebUI 多环境控制面、内置认证代理免密中转与 27 项全栈自检实验室。
 
-- **开箱即用**：[Releases 页面](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 已提供实测通过 81/81 项审计与 12 类红队探测的 **Windows x64 便携版内核**（`ChromeFingerPrinter-148.0.7778.215-win64.zip`），解压到仓库根目录即可被 WebUI 自动识别。
+- **开箱即用**：[Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 已同时提供实测通过 **81/81 项审计与 12 类红队探测**的 **Windows x64** 与 **macOS Apple Silicon (`arm64`)** 便携预编译内核，解压到仓库根目录即可被 WebUI 自动识别。
 - **双端同源**：同一套 C++ 内核覆盖补丁（`scripts/src_overlay/`）与同一套 WebUI 控制面同时支持 Windows 与 macOS，且支持双向跨操作系统伪装（Windows 宿主机伪装 macOS / Linux，macOS 宿主机伪装 Windows / Linux）。
 - **零侵入抗测谎**：零 JS 注入、零原型链污染、主线程 / 同源与 Srcdoc Iframe / Web Worker / OffscreenCanvas / HTTP Client Hints 全链路严格一致。
 
@@ -39,7 +39,7 @@
 
 | 能力模块 | Windows 10/11 (`x64`) | macOS Apple Silicon (`arm64`) |
 | :--- | :--- | :--- |
-| **预编译便携内核** | ✅ [v148.0.7778.215 Win64 ZIP](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) | 源码一键构建（`scripts/build-macos-arm64.sh`） |
+| **预编译便携内核** | ✅ [v148.0.7778.215 Win64 ZIP](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) | ✅ [v148.0.7778.215 macOS arm64 ZIP](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) |
 | **源码自动化构建** | ✅ `scripts/build-windows-x64.ps1` + `apply-windows-patches.py` | ✅ `scripts/build-macos-arm64.sh` |
 | **原生 & 跨 OS 伪装** | Windows 原生 / 伪装 macOS / 伪装 Linux | macOS 原生 / 伪装 Windows / 伪装 Linux |
 | **WebUI 架构检测** | 纯 Node PE32/PE32+ 文件头解析（`x64`/`arm64`/`x86`） | `file` 命令 Mach-O 架构识别（`arm64`/`x64`） |
@@ -92,7 +92,12 @@ cd ChromeFingerPrinter
 
   > **SHA-256 校验值**：`b7c4c9bb3ac65d21ce68e24d4bf46962f3c489ff0a988c5d7ce0b7cb7864f11b`
 
-- **macOS 用户**：参考下方 [macOS Apple Silicon (arm64)](#macos-apple-silicon-arm64) 章节完成编译，产物位于 `macos-build/build/src/out/Default/Chromium.app`。
+- **macOS Apple Silicon 用户（直接下载预编译版，免编译）**：
+  1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.3 MB，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
+  2. 将压缩包解压到仓库根目录，确保路径为 `ChromeFingerPrinter/chrome-macos-arm64/Chromium.app`（WebUI 会自动检测识别；首次经浏览器下载若触发 macOS Gatekeeper 隔离提示，请执行一次 `xattr -cr chrome-macos-arm64/Chromium.app`）。
+  3. 也可拖入 `/Applications/Chromium.app` 或在 WebUI **「内核与全局设置」** 中手动指定路径；如需从源码自编译，参考下方 [macOS Apple Silicon (arm64)](#macos-apple-silicon-arm64) 章节。
+
+  > **SHA-256 校验值**：`596c574b1b119e5c2402fdecca8754f5eb7d2d00c52167f222f0cc3903544f75`
 
 ### 第 2 步：启动 WebUI 管理台
 
@@ -240,14 +245,15 @@ python windows-build\ungoogled-chromium\utils\downloads.py unpack `
    ```bash
    python3 scripts/gen_optimized_webgl_config.py scripts/src_overlay/components/ungoogled/webgl_config_data.h
    ```
-3. 执行全量或增量构建：
+3. 执行全量或增量构建与便携打包：
    ```bash
-   # 全流程：prepare -> overlay(59 个 C++ 补丁) -> gn -> compile & ad-hoc 签名
+   # 全流程：prepare -> overlay(仅增量同步有差异文件) -> gn -> compile & ad-hoc 签名 -> package(生成 dist/*.zip)
    ./scripts/build-macos-arm64.sh all
 
-   # 日常增量编译：
+   # 日常增量编译与重新打包便携 ZIP：
    ./scripts/build-macos-arm64.sh overlay
    ./scripts/build-macos-arm64.sh compile
+   ./scripts/build-macos-arm64.sh package
    ```
 
 > **16–18 GB 内存 Mac 防卡顿提示**：`build-macos-arm64.sh` 默认使用 `JOBS=3` + `nice -n 15` 并在 `out/Default/` 自动写入 `.metadata_never_index` 屏蔽 Spotlight 索引；32 GB+ 机型可通过 `JOBS=6 ./scripts/build-macos-arm64.sh compile` 加速。
@@ -381,7 +387,7 @@ ChromeFingerPrinter/
         └── audit.html                   # 27 项全栈指纹自检实验室
 ```
 
-> 注：`chrome-win64/`、`windows-build/`、`macos-build/`、`linux-build/` 及 `webui/data/` 均已加入 `.gitignore`，不会被提交到 Git 仓库。预编译二进制请通过 [GitHub Releases](https://github.com/lhp462/ChromeFingerPrinter/releases) 获取。
+> 注：`chrome-win64/`、`chrome-macos-arm64/`、`Chromium.app/`、`dist/`、`windows-build/`、`macos-build/`、`linux-build/` 及 `webui/data/` 均已加入 `.gitignore`，不会被提交到 Git 仓库。预编译二进制请通过 [GitHub Releases](https://github.com/lhp462/ChromeFingerPrinter/releases) 获取。
 
 ---
 
