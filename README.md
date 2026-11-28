@@ -85,17 +85,22 @@ git clone https://github.com/lhp462/ChromeFingerPrinter.git
 cd ChromeFingerPrinter
 ```
 
-- **Windows 用户（直接下载预编译版，免编译）**：
-  1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-win64.zip`（175.4 MB，便携免安装，内含全部运行依赖）。
-  2. 将压缩包解压到仓库根目录，确保路径为 `ChromeFingerPrinter/chrome-win64/chrome.exe`（压缩包内自带 `chrome-win64/` 顶层目录，直接解压至项目根即可）。
-  3. 也可解压至任意目录，随后在 WebUI **「内核与全局设置」** 中手动指定 `chrome.exe` 路径。
+- **Windows 用户（直接下载预编译版，免编译，可在任意 64 位 Windows 10/11 电脑直接运行）**：
+  1. **注意：`git clone` 仅包含控制面与补丁源码，不包含 175 MB 浏览器本体**。请先前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-win64.zip`（175.4 MB，静态 CRT 免安装，内含全部 76 个运行文件，请勿只单独复制 `chrome.exe`）。
+  2. **解除 Windows 下载锁定**（避免 SmartScreen / Defender 拦截）：右键压缩包 → **属性** → 勾选 **「解除锁定 (Unblock)」** 后确定（或解压后在 PowerShell 执行 `Unblock-File -Path .\chrome-win64\*`）。
+  3. 将压缩包**完整解压**到仓库根目录（推荐路径 `ChromeFingerPrinter\chrome-win64\chrome.exe`；若通过资源管理器「全部解压缩」生成嵌套目录如 `ChromeFingerPrinter-148.0.7778.215-win64\chrome-win64\chrome.exe`，新版 WebUI 同样会自动扫描识别）。
+  4. 也可解压至任意目录，随后在 WebUI **「内核与全局设置」** 中填入 `chrome.exe` 或其所在目录路径（支持直接粘贴资源管理器带引号的路径）。
 
   > **SHA-256 校验值**：`b7c4c9bb3ac65d21ce68e24d4bf46962f3c489ff0a988c5d7ce0b7cb7864f11b`
 
-- **macOS Apple Silicon 用户（直接下载预编译版，免编译）**：
+- **macOS Apple Silicon 用户（直接下载预编译版，免编译，仅支持 M1–M4 `arm64`）**：
   1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.3 MB，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
-  2. 将压缩包解压到仓库根目录，确保路径为 `ChromeFingerPrinter/chrome-macos-arm64/Chromium.app`（WebUI 会自动检测识别；首次经浏览器下载若触发 macOS Gatekeeper 隔离提示，请执行一次 `xattr -cr chrome-macos-arm64/Chromium.app`）。
-  3. 也可拖入 `/Applications/Chromium.app` 或在 WebUI **「内核与全局设置」** 中手动指定路径；如需从源码自编译，参考下方 [macOS Apple Silicon (arm64)](#macos-apple-silicon-arm64) 章节。
+  2. 将压缩包解压到仓库根目录（推荐 `ChromeFingerPrinter/chrome-macos-arm64/Chromium.app`，嵌套解压目录亦可自动识别）。
+  3. **首次在另一台 Mac 上使用务必清除 Gatekeeper 下载隔离标记**（否则点击「启动」会被 macOS 静默 `SIGKILL` 拦截导致无窗口弹出）：
+     ```bash
+     xattr -cr chrome-macos-arm64/Chromium.app
+     ```
+  4. 也可拖入 `/Applications/Chromium.app` 或在 WebUI **「内核与全局设置」** 中直接填入 `.app` 路径；如需从源码自编译，参考下方 [macOS Apple Silicon (arm64)](#macos-apple-silicon-arm64) 章节。
 
   > **SHA-256 校验值**：`596c574b1b119e5c2402fdecca8754f5eb7d2d00c52167f222f0cc3903544f75`
 
@@ -393,6 +398,11 @@ ChromeFingerPrinter/
 
 ## 常见问题排查 (FAQ)
 
+- **在另一台电脑上点击「启动」没有弹出浏览器怎么办？**
+  1. **确认已下载预编译内核且顶栏显示绿色「已就绪」**：`git clone` 仅包含源码与 WebUI，不包含 175 MB 浏览器内核。请从 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载对应系统的 ZIP 并**完整解压**（不要只复制单个 `chrome.exe`）。
+  2. **确认已拉取最新代码（含 `windowsHide: false` 修复）**：旧版本 `server.mjs` 在 Windows 下会以隐藏模式启动主窗口；在另一台电脑执行 `git pull` 并重启 `node webui/server.mjs` 即可。
+  3. **macOS 另一台电脑必须清除下载隔离标记**：浏览器下载的 ZIP 会带有 `com.apple.quarantine`，POSIX 启动时会被 Gatekeeper 静默 `SIGKILL` 杀掉，执行一次 `xattr -cr chrome-macos-arm64/Chromium.app` 即可（仅支持 Apple Silicon `arm64`，不支持 Intel Mac）。
+  4. **Windows 另一台电脑如遇下载拦截**：对 ZIP 右键 → 属性勾选 **「解除锁定」**，或对解压目录执行 `Unblock-File -Path .\chrome-win64\*`。新版 WebUI 会在启动失败或 650ms 内异常退出时直接弹出红色错误提示及具体排查命令。
 - **Windows 下下载预编译 ZIP 后需要安装 Visual C++ 运行库吗？**
   - 不需要。预编译内核采用静态 CRT (`/MT`) 编译并打包了完整的 Chromium 运行时文件，解压后直接运行即可。
 - **使用 SOCKS5 代理且同时开启 Clash / Mihomo TUN 模式时，流量怎么走？**

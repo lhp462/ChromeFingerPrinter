@@ -292,8 +292,97 @@ async function detectPeArch(binPath) {
   }
 }
 
+async function expandBinaryCandidates(rawPath) {
+  if (!rawPath) return [];
+  let cleaned = String(rawPath).trim();
+  // Strip surrounding quotes (e.g. Windows Explorer "Copy as path" adds "...")
+  if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned) return [];
+  if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+    cleaned = path.join(os.homedir(), cleaned.slice(2));
+  }
+  const resolved = path.isAbsolute(cleaned) ? cleaned : path.resolve(STUDIO_ROOT, cleaned);
+  const out = [resolved];
+  try {
+    const stat = await fs.stat(resolved);
+    if (stat.isDirectory()) {
+      if (IS_WIN) {
+        out.push(
+          path.join(resolved, 'chrome.exe'),
+          path.join(resolved, 'chrome-win64/chrome.exe'),
+          path.join(resolved, 'Application/chrome.exe')
+        );
+      } else if (IS_MAC) {
+        out.push(
+          path.join(resolved, 'Contents/MacOS/Chromium'),
+          path.join(resolved, 'Chromium.app/Contents/MacOS/Chromium'),
+          path.join(resolved, 'chrome-macos-arm64/Chromium.app/Contents/MacOS/Chromium')
+        );
+      } else {
+        out.push(path.join(resolved, 'chrome'), path.join(resolved, 'chromium'));
+      }
+    }
+  } catch {
+    // non-existent path; caller will ignore
+  }
+  return out;
+}
+
+async function discoverLocalPortableBinaries() {
+  const found = [];
+  const skipDirs = new Set([
+    '.git', 'node_modules', 'scripts', 'windows-build', 'macos-build', 'linux-build',
+  ]);
+  const probeRoots = [STUDIO_ROOT, path.join(STUDIO_ROOT, 'dist'), path.join(STUDIO_ROOT, 'webui')];
+  for (const root of probeRoots) {
+    let entries;
+    try {
+      entries = await fs.readdir(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    if (IS_WIN) {
+      found.push(path.join(root, 'chrome.exe'));
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (root === STUDIO_ROOT && skipDirs.has(ent.name)) continue;
+      if (root.endsWith(`${path.sep}webui`) && (ent.name === 'data' || ent.name === 'public')) continue;
+      const sub = path.join(root, ent.name);
+      if (IS_WIN) {
+        found.push(
+          path.join(sub, 'chrome.exe'),
+          path.join(sub, 'chrome-win64/chrome.exe')
+        );
+      } else if (IS_MAC) {
+        found.push(
+          path.join(sub, 'Contents/MacOS/Chromium'),
+          path.join(sub, 'Chromium.app/Contents/MacOS/Chromium'),
+          path.join(sub, 'chrome-macos-arm64/Chromium.app/Contents/MacOS/Chromium')
+        );
+      } else {
+        found.push(path.join(sub, 'chrome'));
+      }
+    }
+  }
+  return found;
+}
+
 async function detectBinary(customPath = '') {
-  const pathsToCheck = customPath ? [customPath, ...CANDIDATE_BINARIES] : CANDIDATE_BINARIES;
+  const customCandidates = customPath ? await expandBinaryCandidates(customPath) : [];
+  const localPortable = await discoverLocalPortableBinaries();
+  const seen = new Set();
+  const pathsToCheck = [];
+  for (const p of [...customCandidates, ...CANDIDATE_BINARIES, ...localPortable]) {
+    if (!p) continue;
+    const key = IS_WIN ? path.resolve(p).toLowerCase() : path.resolve(p);
+    if (!seen.has(key)) {
+      seen.add(key);
+      pathsToCheck.push(p);
+    }
+  }
   for (const binPath of pathsToCheck) {
     if (!binPath) continue;
     try {
@@ -329,7 +418,9 @@ async function detectBinary(customPath = '') {
     path: customPath || CANDIDATE_BINARIES[0],
     isLocalBuild: false,
     arch: 'none',
-    fileInfo: '未检测到可执行文件（等待本地源码编译完成或手动指定路径）',
+    fileInfo: IS_WIN
+      ? '未检测到 chrome.exe（请从 Releases 下载 Win64 便携包解压到仓库根目录，或在设置中指定 chrome.exe 路径）'
+      : '未检测到可执行文件（请从 Releases 下载对应平台便携包解压到仓库根目录，或在设置中指定路径）',
   };
 }
 
@@ -954,6 +1045,16 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
     childEnv.LC_ALL = posixLocale;
   }
 
+  // Check obvious CPU architecture mismatch before spawning
+  if (IS_MAC && os.arch() === 'x64' && binary.arch === 'arm64') {
+    if (relay) relay.close();
+    throw new Error(`架构不兼容：当前为 Intel Mac (x64)，无法运行 Apple Silicon (arm64) 内核 (${binary.path})`);
+  }
+  if (IS_WIN && os.arch() === 'x64' && binary.arch === 'arm64') {
+    if (relay) relay.close();
+    throw new Error(`架构不兼容：当前为 Windows x64，无法运行 ARM64 内核 (${binary.path})`);
+  }
+
   // IMPORTANT: Never pass windowsHide: true when spawning GUI chrome.exe on Windows!
   // libuv sets STARTUPINFO.wShowWindow = SW_HIDE, which makes Chrome's main window
   // launch invisibly (IsWindowVisible=false) when combined with --window-position.
@@ -964,15 +1065,6 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
     env: childEnv,
   });
   proc.unref();
-
-  if (IS_WIN && proc.pid) {
-    const launchedPid = proc.pid;
-    setTimeout(() => {
-      if (runningInstances.get(profile.id)?.pid === launchedPid) {
-        focusProcessByPid(launchedPid).catch(() => {});
-      }
-    }, 1200);
-  }
 
   const entry = {
     proc,
@@ -989,9 +1081,11 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
   };
   runningInstances.set(profile.id, entry);
 
+  const earlyStderr = [];
   const pushLog = (stream, chunk) => {
     const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean);
     for (const line of lines) {
+      if (stream === 'ERR' && earlyStderr.length < 8) earlyStderr.push(line);
       const formatted = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] [${stream}] ${line}`;
       entry.logs.push(formatted);
       if (entry.logs.length > 300) entry.logs.shift();
@@ -1001,19 +1095,90 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
 
   proc.stdout.on('data', (c) => pushLog('OUT', c));
   proc.stderr.on('data', (c) => pushLog('ERR', c));
-  proc.on('exit', (code, signal) => {
+
+  let resolveEarlyFail = null;
+  const earlyFailPromise = new Promise((resolve) => {
+    resolveEarlyFail = resolve;
+  });
+
+  const cleanupEntry = (exitInfo) => {
     if (entry.relay) {
       entry.relay.close();
       entry.relay = null;
     }
-    runningInstances.delete(profile.id);
-    broadcastEvent('status', {
-      profileId: profile.id,
-      running: false,
-      exitCode: code,
-      signal,
-    });
+    if (runningInstances.get(profile.id) === entry) {
+      runningInstances.delete(profile.id);
+      broadcastEvent('status', {
+        profileId: profile.id,
+        running: false,
+        ...exitInfo,
+      });
+    }
+  };
+
+  proc.on('error', (err) => {
+    pushLog('ERR', Buffer.from(`spawn error: ${err?.message || err}`));
+    cleanupEntry({ exitCode: -1, signal: null });
+    if (resolveEarlyFail) resolveEarlyFail({ kind: 'error', err });
   });
+
+  proc.on('exit', (code, signal) => {
+    cleanupEntry({ exitCode: code, signal });
+    if (resolveEarlyFail) resolveEarlyFail({ kind: 'exit', code, signal });
+  });
+
+  // Wait briefly to catch immediate launch failures (Gatekeeper SIGKILL, SmartScreen/Zone.Identifier,
+  // missing DLL 0xC0000135, broken unzip, bad arch) instead of falsely reporting "已启动".
+  const earlyResult = await Promise.race([
+    earlyFailPromise,
+    new Promise((resolve) => setTimeout(() => resolve(null), 650)),
+  ]);
+  resolveEarlyFail = null;
+
+  if (earlyResult) {
+    const hints = [];
+    if (IS_MAC) {
+      const appIdx = binary.path.indexOf('.app/');
+      const appBundle = appIdx !== -1 ? binary.path.slice(0, appIdx + 4) : binary.path;
+      const qCheck = await execFileText('xattr', ['-p', 'com.apple.quarantine', appBundle], 2000);
+      if (qCheck.ok || earlyResult.signal === 'SIGKILL') {
+        hints.push(`疑似被 macOS Gatekeeper 隔离拦截，请在终端执行：xattr -cr "${appBundle}"`);
+      }
+    } else if (IS_WIN) {
+      const binDir = path.dirname(binary.path);
+      let hasMotw = false;
+      for (const f of [binary.path, path.join(binDir, 'chrome.dll')]) {
+        try {
+          await fs.access(`${f}:Zone.Identifier`, fsSync.constants.F_OK);
+          hasMotw = true;
+          break;
+        } catch {}
+      }
+      if (hasMotw) {
+        hints.push(`检测到 Windows 下载隔离标记 (Zone.Identifier)，请在 PowerShell 执行：Unblock-File -Path "${binDir}\\*"`);
+      }
+      if (earlyResult.code === -1073741515 || earlyResult.code === 3221225781) {
+        hints.push('错误码 0xC0000135（缺少依赖 DLL）：请确认已完整解压压缩包内的全部 76 个文件，不要单独复制 chrome.exe');
+      } else if (earlyResult.code === -1073741795 || earlyResult.code === 3221225501) {
+        hints.push('错误码 0xC000001D（CPU 指令集不兼容）');
+      }
+    }
+    const detail = earlyResult.kind === 'error'
+      ? (earlyResult.err?.message || String(earlyResult.err))
+      : `进程立即退出 (code=${earlyResult.code}, signal=${earlyResult.signal || 'none'})`;
+    const stderrHint = earlyStderr.length ? ` | stderr: ${earlyStderr.slice(-2).join(' ; ')}` : '';
+    const hintText = hints.length ? `\n排查建议：${hints.join('；')}` : '';
+    throw new Error(`浏览器启动失败 (${binary.path})：${detail}${stderrHint}${hintText}`);
+  }
+
+  if (IS_WIN && proc.pid) {
+    const launchedPid = proc.pid;
+    setTimeout(() => {
+      if (runningInstances.get(profile.id)?.pid === launchedPid) {
+        focusProcessByPid(launchedPid).catch(() => {});
+      }
+    }, 1000);
+  }
 
   broadcastEvent('status', {
     profileId: profile.id,
