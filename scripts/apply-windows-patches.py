@@ -272,6 +272,36 @@ def patch_font_selector_cc(text: str) -> tuple[str, str]:
     return text, "patched"
 
 
+def patch_font_cache_skia_win_cc(text: str) -> tuple[str, str]:
+    """Allow per-character system glyph fallback (CJK/emoji/Unicode) on Windows
+    to bypass cross-OS CSS family isolation via AlternateFontName::kLastResort,
+    matching macOS CoreText CTFontCreateForString behavior without weakening
+    CSS font-family or @font-face local() spoofing checks."""
+    targets = [
+        (
+            "    const FontPlatformData* data =\n"
+            "        GetFontPlatformData(font_description, create_by_family);",
+            "    const FontPlatformData* data = GetFontPlatformData(\n"
+            "        font_description, create_by_family, AlternateFontName::kLastResort);",
+        ),
+        (
+            "  const FontPlatformData* data =\n"
+            "      GetFontPlatformData(fallback_updated_font_description, create_by_family);",
+            "  const FontPlatformData* data = GetFontPlatformData(\n"
+            "      fallback_updated_font_description, create_by_family,\n"
+            "      AlternateFontName::kLastResort);",
+        ),
+    ]
+    if all(new in text for _, new in targets):
+        return text, "already"
+    changed = False
+    for old, new in targets:
+        if old in text:
+            text = text.replace(old, new)
+            changed = True
+    return text, ("patched" if changed else "no-match")
+
+
 def patch_setup_toolchain_py(text: str) -> tuple[str, str]:
     if "EXTRA_ATLMFC_DIR" in text:
         return text, "already"
@@ -372,6 +402,12 @@ def main() -> int:
         src / "third_party/blink/renderer/platform/fonts/font_selector.cc",
         patch_font_selector_cc,
         "font_selector.cc (cross-OS monospace fallback to Courier New on Windows)",
+        args.dry_run,
+    ))
+    results.append(patch_file(
+        src / "third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc",
+        patch_font_cache_skia_win_cc,
+        "font_cache_skia_win.cc (kLastResort bypass for per-character CJK/Unicode fallback)",
         args.dry_run,
     ))
 

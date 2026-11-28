@@ -229,18 +229,27 @@ static const char* PickSemanticHostFont(std::string_view requested,
                         lower.find("constantia") != std::string::npos ||
                         lower.find("roman") != std::string::npos ||
                         lower.find("sitka") != std::string::npos;
-  const bool is_cjk = lower.find("yahei") != std::string::npos ||
-                      lower.find("simsun") != std::string::npos ||
-                      lower.find("simhei") != std::string::npos ||
-                      lower.find("fangsong") != std::string::npos ||
-                      lower.find("kaiti") != std::string::npos ||
-                      lower.find("jhenghei") != std::string::npos ||
-                      lower.find("gothic") != std::string::npos ||
-                      lower.find("pingfang") != std::string::npos ||
-                      lower.find("song") != std::string::npos ||
-                      lower.find("heiti") != std::string::npos ||
-                      lower.find("mingliu") != std::string::npos ||
-                      lower.find("cjk") != std::string::npos;
+  const bool is_kr = lower.find("malgun") != std::string::npos ||
+                     lower.find("applegothic") != std::string::npos ||
+                     lower.find("apple sd gothic") != std::string::npos;
+  const bool is_jp = !is_kr && (lower.find("hiragino") != std::string::npos ||
+                                lower.find("yugothic") != std::string::npos ||
+                                lower.find("yu gothic") != std::string::npos ||
+                                lower.find("yumincho") != std::string::npos ||
+                                lower.find("ms gothic") != std::string::npos);
+  const bool is_cjk = !is_kr && !is_jp &&
+                      (lower.find("yahei") != std::string::npos ||
+                       lower.find("simsun") != std::string::npos ||
+                       lower.find("simhei") != std::string::npos ||
+                       lower.find("fangsong") != std::string::npos ||
+                       lower.find("kaiti") != std::string::npos ||
+                       lower.find("jhenghei") != std::string::npos ||
+                       lower.find("gothic") != std::string::npos ||
+                       lower.find("pingfang") != std::string::npos ||
+                       lower.find("song") != std::string::npos ||
+                       lower.find("heiti") != std::string::npos ||
+                       lower.find("mingliu") != std::string::npos ||
+                       lower.find("cjk") != std::string::npos);
 #if BUILDFLAG(IS_MAC)
   // Avoid macOS default sans-serif (Helvetica/PingFang SC) and default monospace
   // (Menlo) so substituted target-OS fonts remain measurably distinct from both
@@ -251,6 +260,9 @@ static const char* PickSemanticHostFont(std::string_view requested,
       "Georgia", "Palatino", "Baskerville", "Didot"};
   static constexpr std::array<const char*, 4> kCjk = {
       "Hiragino Sans GB", "STHeiti", "Songti SC", "Kaiti SC"};
+  static constexpr std::array<const char*, 2> kJp = {
+      "Hiragino Sans", "Hiragino Kaku Gothic ProN"};
+  static constexpr std::array<const char*, 1> kKr = {"Apple SD Gothic Neo"};
   static constexpr std::array<const char*, 6> kSans = {
       "Avenir", "Gill Sans", "Optima", "Geneva", "Trebuchet MS", "Verdana"};
 #elif BUILDFLAG(IS_WIN)
@@ -258,12 +270,17 @@ static const char* PickSemanticHostFont(std::string_view requested,
   // Courier New for monospace, Times New Roman for serif) and stick to fonts
   // guaranteed on all Windows 10/11 SKUs so substituted macOS/Linux target
   // fonts remain measurably distinct from generic baselines during font probes.
+  // Keep Simplified Chinese CJK substitution strictly on full-coverage Chinese
+  // fonts (never Korean/Japanese fonts that miss Simplified Han glyphs).
   static constexpr std::array<const char*, 1> kMono = {
       "Lucida Console"};
   static constexpr std::array<const char*, 4> kSerif = {
       "Georgia", "Cambria", "Palatino Linotype", "Constantia"};
-  static constexpr std::array<const char*, 4> kCjk = {
-      "Microsoft YaHei", "SimSun", "Yu Gothic", "Malgun Gothic"};
+  static constexpr std::array<const char*, 2> kCjk = {
+      "Microsoft YaHei", "SimSun"};
+  static constexpr std::array<const char*, 2> kJp = {
+      "Yu Gothic", "Microsoft YaHei"};
+  static constexpr std::array<const char*, 1> kKr = {"Malgun Gothic"};
   static constexpr std::array<const char*, 6> kSans = {
       "Segoe UI", "Calibri", "Tahoma", "Verdana", "Trebuchet MS", "Candara"};
 #else
@@ -273,10 +290,16 @@ static const char* PickSemanticHostFont(std::string_view requested,
       "DejaVu Serif", "Liberation Serif", "Noto Serif"};
   static constexpr std::array<const char*, 2> kCjk = {
       "Noto Sans", "DejaVu Sans"};
+  static constexpr std::array<const char*, 2> kJp = {
+      "Noto Sans", "DejaVu Sans"};
+  static constexpr std::array<const char*, 2> kKr = {
+      "Noto Sans", "DejaVu Sans"};
   static constexpr std::array<const char*, 4> kSans = {
       "DejaVu Sans", "Liberation Sans", "Ubuntu", "Noto Sans"};
 #endif
   if (is_mono) return kMono[static_cast<size_t>(hash % kMono.size())];
+  if (is_kr) return kKr[static_cast<size_t>(hash % kKr.size())];
+  if (is_jp) return kJp[static_cast<size_t>(hash % kJp.size())];
   if (is_cjk) return kCjk[static_cast<size_t>(hash % kCjk.size())];
   if (is_serif) return kSerif[static_cast<size_t>(hash % kSerif.size())];
   return kSans[static_cast<size_t>(hash % kSans.size())];

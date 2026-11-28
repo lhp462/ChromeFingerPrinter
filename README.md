@@ -90,7 +90,7 @@ cd ChromeFingerPrinter
   2. 将压缩包解压到仓库根目录，确保路径为 `ChromeFingerPrinter/chrome-win64/chrome.exe`（压缩包内自带 `chrome-win64/` 顶层目录，直接解压至项目根即可）。
   3. 也可解压至任意目录，随后在 WebUI **「内核与全局设置」** 中手动指定 `chrome.exe` 路径。
 
-  > **SHA-256 校验值**：`13ac30a57eaf7db16fc253d92d289a83f2dbb74095ef1d51363880039f7bc41f`
+  > **SHA-256 校验值**：`4ebfb315a82fe349456b3832ba38a30f96fc0f93fef1f83aad2772dd9083545b`
 
 - **macOS 用户**：参考下方 [macOS Apple Silicon (arm64)](#macos-apple-silicon-arm64) 章节完成编译，产物位于 `macos-build/build/src/out/Default/Chromium.app`。
 
@@ -290,7 +290,7 @@ node scripts/redteam-detect.mjs
 | **Canvas 2D 高级测谎** | `putImageData` 回环 / 纯色 / `toDataURL` 重绘双加噪 / `createImageBitmap` | 全部 0 差异，`deterministic: true` | 全部 0 差异，`deterministic: true` |
 | **WebGL2 PBO & Offscreen** | PBO `getBufferSubData` vs CPU `readPixels` / 主线程与 Offscreen 渲染器一致 | `pboVsCpuDiffs: 0` · RTX 3060 D3D11 | `pboVsCpuDiffs: 0` · Apple M3 Pro Metal |
 | **WebGPU 深度对齐** | `adapter.info` === `device.adapterInfo` / ASTC / Compute Shader | `nvidia/ampere` (`32..128`) · `[7,10,13,16]` | `apple/metal-3` (`4..32`) · `[7,10,13,16]` |
-| **跨系统字体嗅探** | `@font-face { src: local(...) }` + DOM 宽度测量 | 4 款 Win 字体 `true`，8 款 Mac 字体 `false` | 8 款 Mac 字体 `true`，4 款 Win 字体 `false`；`baseMono(950.56) ≠ baseSans(1052.02)`，`menlo(954.42)` / `pingFang(1118.16)` 独立可区分，`consolas===baseMono`，`segoeUi===baseSans` |
+| **跨系统字体嗅探** | `@font-face { src: local(...) }` + DOM 宽度测量 | 4 款 Win 字体 `true`，8 款 Mac 字体 `false` | 8 款 Mac 字体 `true`，4 款 Win 字体 `false`；`baseMono(1008.14) ≠ baseSans(1088.02)`，`menlo(1011.66)` / `pingFang(1184.42)` 独立可区分，`consolas===baseMono`，`segoeUi===baseSans`，且中文/Unicode 零方块缺字 |
 | **ClientRects 数学一致性** | `getBoundingClientRect` / `getClientRects[0]` / `Range` / 零点保护 | 全部 `true` | 全部 `true` |
 | **Web Worker 深度同步** | Worker 内 UA / 高熵 CH / `Intl` / 时区 / Offscreen WebGL & WebGPU | 100% 与主线程一致 | 100% 与主线程一致 |
 | **时区与夏令时 (DST)** | Jan vs Jul 偏移量与 `Intl` 本地化格式 | `America/Los_Angeles` (`480 / 420`) | `Asia/Shanghai` (`-480 / -480`) |
