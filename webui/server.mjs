@@ -574,6 +574,7 @@ function run(argv) {
     const ps = `
 Add-Type -TypeDefinition @"
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class WinFocusHelper {
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -581,21 +582,36 @@ public static class WinFocusHelper {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int maxCount);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
   public static bool FocusPid(uint targetPid) {
-    IntPtr found = IntPtr.Zero;
+    IntPtr chromeMain = IntPtr.Zero;
+    IntPtr fallback = IntPtr.Zero;
     EnumWindows((hWnd, lParam) => {
-      if (!IsWindowVisible(hWnd)) return true;
       uint p;
       GetWindowThreadProcessId(hWnd, out p);
-      if (p == targetPid) { found = hWnd; return false; }
+      if (p != targetPid) return true;
+      int titleLen = GetWindowTextLength(hWnd);
+      if (titleLen <= 0) return true;
+      var cls = new StringBuilder(64);
+      GetClassName(hWnd, cls, cls.Capacity);
+      if (cls.ToString() == "Chrome_WidgetWin_1") {
+        chromeMain = hWnd;
+        return false;
+      }
+      if (fallback == IntPtr.Zero && IsWindowVisible(hWnd)) {
+        fallback = hWnd;
+      }
       return true;
     }, IntPtr.Zero);
+    IntPtr found = chromeMain != IntPtr.Zero ? chromeMain : fallback;
     if (found == IntPtr.Zero) return false;
     if (IsIconic(found)) ShowWindow(found, 9);
+    else if (!IsWindowVisible(found)) ShowWindow(found, 5);
     BringWindowToTop(found);
     SwitchToThisWindow(found, true);
     SetForegroundWindow(found);
@@ -936,13 +952,25 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
     childEnv.LC_ALL = posixLocale;
   }
 
+  // IMPORTANT: Never pass windowsHide: true when spawning GUI chrome.exe on Windows!
+  // libuv sets STARTUPINFO.wShowWindow = SW_HIDE, which makes Chrome's main window
+  // launch invisibly (IsWindowVisible=false) when combined with --window-position.
   const proc = spawn(binary.path, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
-    windowsHide: true,
+    windowsHide: false,
     env: childEnv,
   });
   proc.unref();
+
+  if (IS_WIN && proc.pid) {
+    const launchedPid = proc.pid;
+    setTimeout(() => {
+      if (runningInstances.get(profile.id)?.pid === launchedPid) {
+        focusProcessByPid(launchedPid).catch(() => {});
+      }
+    }, 1200);
+  }
 
   const entry = {
     proc,
