@@ -336,6 +336,13 @@ int Geolocation::WatchPositionInternal(GeoNotifier* notifier) {
   do {
     watch_id = GetExecutionContext()->CircularSequentialID();
   } while (!watchers_->Add(watch_id, notifier));
+  // Ensure a newly registered watchPosition() always receives an initial
+  // spoofed position even if getCurrentPosition() or an earlier watcher
+  // already populated last_position_.
+  if (ungoogled::fingerprint::FingerprintConfig::Get().has_location() &&
+      last_position_) {
+    last_position_ = nullptr;
+  }
   StartRequest(notifier);
   return watch_id;
 }
@@ -621,6 +628,7 @@ void Geolocation::QueryNextPosition() {
     // Avoid tight infinite callback loop for stationary watchPosition() listeners
     // once the spoofed position has already been delivered and no one-shots wait.
     if (last_position_ && one_shots_->IsEmpty()) {
+      updating_ = false;
       return;
     }
     auto pos = device::mojom::blink::Geoposition::New();

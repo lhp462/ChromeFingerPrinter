@@ -223,6 +223,7 @@ def generate_header() -> str:
 #define COMPONENTS_UNGOOGLED_WEBGL_CONFIG_DATA_H_
 
 #include <cstdint>
+#include <string_view>
 
 #include "base/containers/span.h"
 
@@ -298,6 +299,24 @@ inline constexpr WebGLPrecParam kCommonShaderPrec[] = {"""]
     out.append("")
     out.append(emit_table("kLinuxWebGLConfigs", "kLin", LINUX_PROFILES))
     out.append("""
+inline const WebGLConfig* SelectWebGLConfig(std::string_view platform,
+                                            uint64_t seed) {
+  base::span<const WebGLConfig> configs;
+  if (platform == "macos") {
+    configs = base::span(kMacOSWebGLConfigs);
+  } else if (platform == "windows") {
+    configs = base::span(kWindowsWebGLConfigs);
+  } else if (platform == "linux") {
+    configs = base::span(kLinuxWebGLConfigs);
+  } else {
+    return nullptr;
+  }
+  if (configs.empty()) {
+    return nullptr;
+  }
+  return &configs[static_cast<size_t>(seed % configs.size())];
+}
+
 }  // namespace fingerprint
 }  // namespace ungoogled
 

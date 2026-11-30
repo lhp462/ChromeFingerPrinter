@@ -1676,7 +1676,7 @@ button.latency-chip:hover {
   .workspace { flex-direction: column; }
   .sidebar { width: 100%; height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
   .sidebar-scroll { flex-direction: row; overflow-x: auto; padding: 8px 12px; }
-  .sidebar-footer { display: none; }
+  .sidebar-footer { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .cmd-search { width: 180px; }
   .profiles-grid { grid-template-columns: 1fr; }
   .form-grid-2, .form-grid-3 { grid-template-columns: 1fr; }

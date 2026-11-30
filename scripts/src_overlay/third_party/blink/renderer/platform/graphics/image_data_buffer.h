@@ -58,6 +58,7 @@ class PLATFORM_EXPORT ImageDataBuffer {
                    Vector<unsigned char>* encoded_image) const;
 
   base::span<const uint8_t> PixelData() const;
+  void SetSkipFingerprintNoise(bool skip) { skip_fingerprint_noise_ = skip; }
 
  private:
   ImageDataBuffer(const SkPixmap&);

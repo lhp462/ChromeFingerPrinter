@@ -1,19 +1,54 @@
+#!/usr/bin/env node
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STUDIO_ROOT = path.resolve(__dirname, '..');
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
-const DEFAULT_BIN = IS_WIN
-  ? path.resolve(__dirname, '../windows-build/build/src/out/Default/chrome.exe')
-  : IS_MAC
-    ? path.resolve(__dirname, '../macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium')
-    : path.resolve(__dirname, '../linux-build/build/src/out/Default/chrome');
-const BIN = process.env.CHROMIUM_BIN || DEFAULT_BIN;
+
+function resolveBin() {
+  if (process.env.CHROMIUM_BIN) return process.env.CHROMIUM_BIN;
+  const candidates = IS_WIN
+    ? [
+        path.join(STUDIO_ROOT, 'windows-build/build/src/out/Default/chrome.exe'),
+        path.join(STUDIO_ROOT, 'chrome-win64/chrome.exe'),
+      ]
+    : IS_MAC
+      ? [
+          path.join(STUDIO_ROOT, 'macos-build/build/src/out/Default/Chromium.app/Contents/MacOS/Chromium'),
+          path.join(STUDIO_ROOT, 'chrome-macos-arm64/Chromium.app/Contents/MacOS/Chromium'),
+          path.join(STUDIO_ROOT, 'Chromium.app/Contents/MacOS/Chromium'),
+        ]
+      : [
+          path.join(STUDIO_ROOT, 'linux-build/build/src/out/Default/chrome'),
+          path.join(STUDIO_ROOT, 'chrome-linux64/chrome'),
+        ];
+  for (const c of candidates) {
+    if (fsSync.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+const BIN = resolveBin();
+
+function allocateFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
 
 async function killProcessTree(child) {
   if (!child || child.exitCode !== null) return;
@@ -31,10 +66,11 @@ async function killProcessTree(child) {
 const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect Audit</title><body><script>
 (async () => {
   const results = {};
+  // Wait for harness to confirm CDP Runtime.enable is attached before triggering Section 3 traps
+  await fetch('/cdp-ready').catch(() => {});
 
   // 1. Prototype / Function.toString / Own-Property Lie Detectors (CreepJS)
   {
-    const checks = [];
     const fnChecks = [
       ['toDataURL', HTMLCanvasElement.prototype.toDataURL],
       ['toBlob', HTMLCanvasElement.prototype.toBlob],
@@ -94,6 +130,18 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
     cmp('dpr', devicePixelRatio, iw.devicePixelRatio);
     cmp('tz', Intl.DateTimeFormat().resolvedOptions().timeZone, iw.Intl.DateTimeFormat().resolvedOptions().timeZone);
     cmp('intlLoc', Intl.DateTimeFormat().resolvedOptions().locale, iw.Intl.DateTimeFormat().resolvedOptions().locale);
+    // Also verify real srcdoc iframe realm consistency
+    const srcdocIfr = document.createElement('iframe');
+    srcdocIfr.style.display = 'none';
+    srcdocIfr.srcdoc = '<!doctype html><script>window.__sd={ua:navigator.userAgent,platform:navigator.platform,hc:navigator.hardwareConcurrency,dpr:devicePixelRatio,tz:Intl.DateTimeFormat().resolvedOptions().timeZone};<\\/script>';
+    await new Promise((r) => { srcdocIfr.onload = r; document.body.appendChild(srcdocIfr); setTimeout(r, 1500); });
+    const sd = srcdocIfr.contentWindow?.__sd || {};
+    cmp('srcdoc.ua', navigator.userAgent, sd.ua);
+    cmp('srcdoc.platform', navigator.platform, sd.platform);
+    cmp('srcdoc.hc', navigator.hardwareConcurrency, sd.hc);
+    cmp('srcdoc.dpr', devicePixelRatio, sd.dpr);
+    cmp('srcdoc.tz', Intl.DateTimeFormat().resolvedOptions().timeZone, sd.tz);
+    srcdocIfr.remove();
     // Canvas hash main vs iframe
     const drawC = (doc) => {
       const c = doc.createElement('canvas'); c.width = 120; c.height = 40;
@@ -557,20 +605,59 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
     };
   }
 
+  // 13. Cross-OS CSS System Colors, Touch/Pointer, Case-Insensitive Fonts & Geometry
+  {
+    const colorOf = (kw) => {
+      const el = document.createElement('div');
+      el.style.cssText = 'position:absolute;visibility:hidden;background-color:' + kw;
+      document.body.appendChild(el);
+      const v = getComputedStyle(el).backgroundColor;
+      el.remove();
+      return v;
+    };
+    const fc = document.createElement('canvas');
+    const fctx = fc.getContext('2d');
+    const w = (f) => { fctx.font = '72px ' + f; return Number(fctx.measureText('mmmmmmmmmmlliAaBb123').width.toFixed(2)); };
+    results.crossOsHardening = {
+      sysColors: {
+        Highlight: colorOf('Highlight'),
+        SelectedItem: colorOf('SelectedItem'),
+        ButtonFace: colorOf('ButtonFace'),
+      },
+      maxTouchPoints: navigator.maxTouchPoints,
+      pointerFine: matchMedia('(pointer: fine)').matches,
+      anyPointerCoarse: matchMedia('(any-pointer: coarse)').matches,
+      outerGeInner: window.outerWidth >= window.innerWidth && window.outerHeight >= window.innerHeight,
+      caseInsensitiveArialMatch: w('"Arial", monospace') === w('"arial", monospace'),
+      appleSysEqSystemUi: w('-apple-system') === w('system-ui'),
+    };
+  }
+
   await fetch('/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(results) });
 })();
 </script></body>`;
 
 async function attachCdpAndEnableRuntime(cdpPort) {
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < 40; i++) {
     try {
       const list = await fetch(`http://127.0.0.1:${cdpPort}/json`).then(r => r.json());
       const page = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) {
         const ws = new WebSocket(page.webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+        const ack1 = new Promise((res) => {
+          const onMsg = (ev) => {
+            try {
+              const m = JSON.parse(String(ev.data));
+              if (m.id === 2) { ws.removeEventListener('message', onMsg); res(); }
+            } catch {}
+          };
+          ws.addEventListener('message', onMsg);
+          setTimeout(res, 1500);
+        });
         ws.send(JSON.stringify({ id: 1, method: 'Runtime.enable' }));
         ws.send(JSON.stringify({ id: 2, method: 'Console.enable' }));
+        await ack1;
         return ws;
       }
     } catch {}
@@ -579,11 +666,61 @@ async function attachCdpAndEnableRuntime(cdpPort) {
   return null;
 }
 
-async function runRedTeam(name, extraArgs, { attachCdp = false } = {}) {
+function assertReport(name, report, expectations) {
+  const failures = [];
+  const check = (cond, msg) => { if (!cond) failures.push(msg); };
+  check(Boolean(report), 'report is null (page crashed or timed out)');
+  if (report) {
+    check(report.prototypeIntegrity?.pass === true, `prototypeIntegrity failed: ${JSON.stringify(report.prototypeIntegrity)}`);
+    check(report.iframeRealm?.pass === true, `iframeRealm diffs: ${JSON.stringify(report.iframeRealm?.diffs)}`);
+    check(report.cdpTraps?.pass === true, `cdpTraps fired: ${JSON.stringify(report.cdpTraps)}`);
+    check(report.canvasAdvanced?.putImageDataRoundTripDiffs === 0, `putImageData diffs=${report.canvasAdvanced?.putImageDataRoundTripDiffs}`);
+    check(report.canvasAdvanced?.solidDiffs === 0, `solidDiffs=${report.canvasAdvanced?.solidDiffs}`);
+    check(report.canvasAdvanced?.toDataUrlRedrawDoubleNoiseDiffs === 0, `doubleNoise=${report.canvasAdvanced?.toDataUrlRedrawDoubleNoiseDiffs}`);
+    check(report.canvasAdvanced?.deterministicAcrossCanvases === true, 'canvas not deterministic');
+    check(report.webgl2PboAndOffscreen?.pboVsCpuDiffs === 0, `pboVsCpuDiffs=${report.webgl2PboAndOffscreen?.pboVsCpuDiffs}`);
+    check(report.webgl2PboAndOffscreen?.rendererMatchesOffscreen === true, 'WebGL offscreen renderer mismatch');
+    if (report.webgpuDeep) {
+      check(report.webgpuDeep.infoMatches === true, 'WebGPU adapter.info !== device.adapterInfo');
+      if (expectations.platform !== 'macos') {
+        check(report.webgpuDeep.adapterHasAstc === false, 'non-macOS exposed WebGPU ASTC');
+      }
+    }
+    check(report.clientRectsDeep?.elVsClientRect0 === true && report.clientRectsDeep?.elVsRange === true, 'ClientRects mismatch');
+    check(report.workerDeep?.matchesMainHighEntropy === true && report.workerDeep?.matchesMainIntl === true && report.workerDeep?.matchesMainTz === true, 'Worker mismatch');
+    check(report.crossOsHardening?.outerGeInner === true, 'outerWidth/Height < innerWidth/Height');
+    check(report.crossOsHardening?.caseInsensitiveArialMatch === true, 'case-insensitive Arial lookup failed');
+    if (expectations.platform === 'macos') {
+      check(report.crossOsHardening?.maxTouchPoints === 0 && report.crossOsHardening?.anyPointerCoarse === false, 'macOS leaked touch');
+      check(report.crossOsHardening?.appleSysEqSystemUi === true, '-apple-system !== system-ui on macOS');
+      check(report.crossOsHardening?.sysColors?.Highlight !== 'rgb(0, 120, 212)', 'macOS leaked Windows Fluent Blue Highlight');
+      check(report.crossOsHardening?.sysColors?.SelectedItem !== 'rgb(0, 120, 212)', 'macOS leaked Windows SelectedItem');
+      check(report.fontSleuthing?.localFontFaceLoaded?.['PingFang SC'] === true && report.fontSleuthing?.localFontFaceLoaded?.['Segoe UI'] === false, 'macOS font isolation failed');
+    } else if (expectations.platform === 'windows') {
+      check(report.fontSleuthing?.localFontFaceLoaded?.['Segoe UI'] === true && report.fontSleuthing?.localFontFaceLoaded?.['PingFang SC'] === false, 'Windows font isolation failed');
+      check(report.crossOsHardening?.sysColors?.Highlight !== 'rgb(179, 215, 255)', 'Windows leaked macOS Highlight');
+    }
+    if (expectations.expectedWebrtcIp) {
+      const hasSpoof = (report.webrtcDeep?.sdpSrflxLines || []).some((l) => l.includes(expectations.expectedWebrtcIp));
+      check(hasSpoof, `expected WebRTC srflx ${expectations.expectedWebrtcIp} in SDP`);
+    }
+  }
+  if (failures.length) {
+    console.error(`[FAIL] ${name}:`);
+    for (const f of failures) console.error(`  - ${f}`);
+    return false;
+  }
+  console.log(`[PASS] ${name}: all red-team assertions passed`);
+  return true;
+}
+
+async function runRedTeam(name, extraArgs, { attachCdp = false, expectations = {} } = {}) {
   let report = null;
   let navHeaders = null;
   let resolveDone;
   const donePromise = new Promise(r => { resolveDone = r; });
+  let resolveCdpReady;
+  const cdpReadyPromise = attachCdp ? new Promise(r => { resolveCdpReady = r; }) : Promise.resolve();
 
   const server = http.createServer((req, res) => {
     const ch = {
@@ -594,6 +731,13 @@ async function runRedTeam(name, extraArgs, { attachCdp = false } = {}) {
       navHeaders = req.headers;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...ch });
       res.end(HTML);
+      return;
+    }
+    if (req.url === '/cdp-ready') {
+      Promise.race([cdpReadyPromise, new Promise((r) => setTimeout(r, 4000))]).then(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ready":true}');
+      });
       return;
     }
     if (req.url === '/report' && req.method === 'POST') {
@@ -611,7 +755,7 @@ async function runRedTeam(name, extraArgs, { attachCdp = false } = {}) {
 
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  const cdpPort = 24000 + Math.floor(Math.random() * 10000);
+  const cdpPort = attachCdp ? await allocateFreePort() : 0;
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fp-redteam-'));
 
   const args = [
@@ -623,26 +767,44 @@ async function runRedTeam(name, extraArgs, { attachCdp = false } = {}) {
     ...(!IS_WIN ? ['--password-store=basic'] : []),
     ...(attachCdp ? [`--remote-debugging-port=${cdpPort}`] : []),
     ...extraArgs,
+    '--',
     `http://127.0.0.1:${port}/`,
   ];
 
-  const child = spawn(BIN, args, { stdio: 'ignore', windowsHide: true });
+  let spawnErr = null;
   let ws = null;
-  if (attachCdp) {
-    ws = await attachCdpAndEnableRuntime(cdpPort);
+  const child = spawn(BIN, args, { stdio: 'ignore', windowsHide: true });
+  child.on('error', (err) => { spawnErr = err; resolveDone(); });
+
+  try {
+    if (attachCdp && !spawnErr) {
+      ws = await attachCdpAndEnableRuntime(cdpPort);
+      resolveCdpReady();
+    }
+    await Promise.race([donePromise, new Promise(r => setTimeout(r, 18000))]);
+  } finally {
+    try { ws?.close(); } catch {}
+    await killProcessTree(child);
+    server.close();
+    await fs.rm(userDataDir, { recursive: true, force: true, ...(IS_WIN ? { maxRetries: 6, retryDelay: 200 } : {}) }).catch(() => {});
   }
 
-  await Promise.race([donePromise, new Promise(r => setTimeout(r, 18000))]);
-  try { ws?.close(); } catch {}
-  await killProcessTree(child);
-  server.close();
-  await fs.rm(userDataDir, { recursive: true, force: true, ...(IS_WIN ? { maxRetries: 6, retryDelay: 200 } : {}) }).catch(() => {});
-
   console.log(`\n==================== ${name} ====================`);
+  if (spawnErr) {
+    console.error(`[FAIL] spawn error: ${spawnErr.message}`);
+    return false;
+  }
   console.log(JSON.stringify({ navHeaders, report }, null, 2));
+  return assertReport(name, report, expectations);
 }
 
-await runRedTeam(
+if (!fsSync.existsSync(BIN)) {
+  console.error(`ERROR: Chromium binary not found: ${BIN}`);
+  process.exit(1);
+}
+
+let allPassed = true;
+allPassed = (await runRedTeam(
   IS_WIN
     ? '1) Windows 11 Native + Mode 3 WebRTC + Live CDP (default stealth)'
     : '1) Windows 11 Spoof + Mode 3 WebRTC + Live CDP (default stealth)',
@@ -660,9 +822,9 @@ await runRedTeam(
   '--accept-lang=en-US,en',
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--fingerprint-webrtc-ip=198.51.100.42',
-], { attachCdp: true });
+], { attachCdp: true, expectations: { platform: 'windows', expectedWebrtcIp: '198.51.100.42' } })) && allPassed;
 
-await runRedTeam(
+allPassed = (await runRedTeam(
   IS_WIN
     ? '2) macOS Spoofed on Windows + Live CDP + --stealth-cdp'
     : '2) macOS Native + Live CDP + --stealth-cdp',
@@ -680,4 +842,6 @@ await runRedTeam(
   '--accept-lang=zh-CN,zh,en-US,en',
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--stealth-cdp',
-], { attachCdp: true });
+], { attachCdp: true, expectations: { platform: 'macos' } })) && allPassed;
+
+process.exit(allPassed ? 0 : 1);

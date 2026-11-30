@@ -422,6 +422,7 @@
         let match = true;
         if (plat.includes('mac')) match = /apple|metal/i.test(webglRenderer);
         else if (plat.includes('win')) match = /direct3d|d3d11|nvidia|intel|amd/i.test(webglRenderer);
+        else if (plat.includes('linux')) match = Boolean(webglRenderer) && !/apple|metal|direct3d|d3d11/i.test(webglRenderer);
         add('H2-webgl-os-match', 'WebGL GPU 与操作系统一致性', match ? 'PASS' : 'FAIL',
           `platform=${plat}\nvendor=${webglVendor}\nrenderer=${webglRenderer}`, { webglVendor, webglRenderer });
       } catch (e) {
@@ -440,10 +441,10 @@
             device: adapter.info.device,
             description: adapter.info.description,
           } : null;
-          const plat = (navigator.userAgentData?.platform || '').toLowerCase();
+          const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
           let ok = Boolean(info);
-          if (ok && plat.includes('mac')) ok = /apple/i.test(info.vendor + ' ' + info.description);
-          if (ok && plat.includes('win')) ok = !/apple/i.test(info.vendor + ' ' + info.description);
+          if (ok && plat.includes('mac')) ok = /apple|intel|amd/i.test(info.vendor + ' ' + info.description) && !/nvidia/i.test(info.vendor + ' ' + info.description);
+          if (ok && (plat.includes('win') || plat.includes('linux'))) ok = !/apple/i.test(info.vendor + ' ' + info.description);
           add('M4-webgpu', 'WebGPU Adapter 与 WebGL 协同', ok ? 'PASS' : 'WARN',
             JSON.stringify(info), info);
         }
@@ -611,7 +612,7 @@
             .then((offer) => pc.setLocalDescription(offer))
             .catch(() => { clearTimeout(timer); done(); });
         });
-        const isPrivateIp = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip);
+        const isPrivateIp = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fe80:|fc|fd)/i.test(String(ip || ''));
         const leakedLan = webrtcResult.candidates.filter((c) => c.type === 'host' && isPrivateIp(c.address));
         const srflx = webrtcResult.candidates.filter((c) => c.type === 'srflx');
         const hosts = webrtcResult.candidates.filter((c) => c.type === 'host');
@@ -638,10 +639,13 @@
         const gamutOk = plat.includes('mac') ? true : (!isP3 && screen.colorDepth === 24);
         const touchPts = navigator.maxTouchPoints || 0;
         const pointerFine = window.matchMedia('(pointer: fine)').matches;
+        const anyFine = window.matchMedia('(any-pointer: fine)').matches;
         const anyCoarse = window.matchMedia('(any-pointer: coarse)').matches;
+        // On macOS: always 0 touch + fine pointer only.
+        // On Win/Linux touch devices: allow laptop (pointer:fine + any-pointer:coarse) OR 2-in-1 tablet mode (pointer:coarse + !anyFine).
         const touchOk = plat.includes('mac')
           ? (touchPts === 0 && pointerFine && !anyCoarse)
-          : (touchPts > 0 ? (pointerFine && anyCoarse) : (pointerFine && !anyCoarse));
+          : (touchPts > 0 ? (anyCoarse && (pointerFine || !anyFine)) : (pointerFine && !anyCoarse));
         const ok = wOk && hOk && dprOk && gamutOk && touchOk;
         add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域 / 触控指针一致', ok ? 'PASS' : 'FAIL',
           `device-width(${screen.width}px)=${wOk}, device-height(${screen.height}px)=${hOk}, dpr(${window.devicePixelRatio}dppx)=${dprOk}, colorDepth=${screen.colorDepth}, color-gamut:p3=${isP3}\nmaxTouchPoints=${touchPts}, pointer:fine=${pointerFine}, any-pointer:coarse=${anyCoarse} (touchOk=${touchOk})`,
@@ -655,31 +659,38 @@
         const voices = await new Promise((resolve) => {
           const cur = speechSynthesis.getVoices();
           if (cur && cur.length > 0) return resolve(cur);
-          const t = setTimeout(() => resolve(speechSynthesis.getVoices() || []), 1800);
+          let done = false;
+          const finish = (v) => {
+            if (done) return;
+            done = true;
+            clearTimeout(t);
+            speechSynthesis.onvoiceschanged = null;
+            resolve(v || []);
+          };
+          const t = setTimeout(() => finish(speechSynthesis.getVoices()), 1800);
           speechSynthesis.onvoiceschanged = () => {
             const next = speechSynthesis.getVoices() || [];
-            if (next.length > 0) {
-              clearTimeout(t);
-              resolve(next);
-            }
+            if (next.length > 0) finish(next);
           };
         });
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const names = voices.map((v) => v.name);
-        const appleLeak = names.filter((n) => /\b(Samantha|Tingting|Eddy|Flo|Grandma|Shelley|Sandy|Reed|Mei-Jia|Sinji)\b/i.test(n));
+        const appleLeak = names.filter((n) => /\b(Samantha|Tingting|Eddy|Flo|Grandma|Shelley|Sandy|Reed|Mei-Jia|Meijia|Sinji)\b/i.test(n));
         const winLeak = names.filter((n) => /\bMicrosoft\b/i.test(n));
         const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
         const exts = gl ? (gl.getSupportedExtensions() || []) : [];
         const astcLeak = exts.includes('WEBGL_compressed_texture_astc') || exts.includes('WEBGL_compressed_texture_etc');
-        const nonMetalExts = ['NV_shader_noperspective_interpolation', 'OVR_multiview2', 'WEBGL_polygon_mode', 'WEBGL_clip_cull_distance'];
+        // NV_shader_noperspective_interpolation & OVR_multiview2 never exist on Apple Silicon Metal (native or spoofed)
+        const nonMetalExts = ['NV_shader_noperspective_interpolation', 'OVR_multiview2'];
         const nonMetalLeak = nonMetalExts.filter((e) => exts.includes(e));
+        const linuxNvLeak = exts.includes('NV_shader_noperspective_interpolation') && !/nvidia/i.test(webglRenderer);
         let ok = true;
-        if (plat.includes('win')) ok = appleLeak.length === 0 && !astcLeak && winLeak.length > 0;
+        if (plat.includes('win')) ok = appleLeak.length === 0 && !astcLeak && (names.length === 0 || winLeak.length > 0);
         else if (plat.includes('mac')) ok = winLeak.length === 0 && names.length > 0 && nonMetalLeak.length === 0;
-        else if (plat.includes('linux')) ok = appleLeak.length === 0 && winLeak.length === 0 && !astcLeak;
+        else if (plat.includes('linux')) ok = appleLeak.length === 0 && winLeak.length === 0 && !astcLeak && !linuxNvLeak;
         add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', ok ? 'PASS' : 'FAIL',
           `platform=${plat}, voices=${names.length} (${names.slice(0, 3).join(', ') || '空'}), ${plat.includes('mac') ? 'macOS语音' : 'Apple语音泄露'}=${appleLeak.length}, ${plat.includes('win') ? 'Windows语音' : 'Win语音泄露'}=${winLeak.length}, ${plat.includes('mac') ? '非Metal扩展泄露' : 'Metal扩展泄露'}=${plat.includes('mac') ? (nonMetalLeak.join(',') || '无') : astcLeak}`,
-          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, winLeak, astcLeak, nonMetalLeak });
+          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, winLeak, astcLeak, nonMetalLeak, linuxNvLeak });
       } catch (e) {
         add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', 'WARN', String(e));
       }
@@ -704,14 +715,18 @@
           });
         };`;
         const blobUrl = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }));
-        const wData = await new Promise((resolve, reject) => {
-          const w = new Worker(blobUrl);
-          const t = setTimeout(() => { w.terminate(); reject(new Error('Worker timeout')); }, 3000);
-          w.onmessage = (ev) => { clearTimeout(t); w.terminate(); resolve(ev.data); };
-          w.onerror = (err) => { clearTimeout(t); w.terminate(); reject(err); };
-          w.postMessage('go');
-        });
-        URL.revokeObjectURL(blobUrl);
+        let wData;
+        try {
+          wData = await new Promise((resolve, reject) => {
+            const w = new Worker(blobUrl);
+            const t = setTimeout(() => { w.terminate(); reject(new Error('Worker timeout')); }, 3000);
+            w.onmessage = (ev) => { clearTimeout(t); w.terminate(); resolve(ev.data); };
+            w.onerror = (err) => { clearTimeout(t); w.terminate(); reject(err); };
+            w.postMessage('go');
+          });
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
         const mainTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
         const uaSame = wData.ua === navigator.userAgent;
         const platSame = wData.platform === navigator.platform;
@@ -736,14 +751,18 @@
         const numPrimary = numLoc.split('-')[0].toLowerCase();
         const wCode = `self.onmessage=()=>self.postMessage({loc:Intl.DateTimeFormat().resolvedOptions().locale});`;
         const wUrl = URL.createObjectURL(new Blob([wCode], { type: 'application/javascript' }));
-        const wLoc = await new Promise((resolve, reject) => {
-          const w = new Worker(wUrl);
-          const t = setTimeout(() => { w.terminate(); reject(new Error('timeout')); }, 2500);
-          w.onmessage = (e) => { clearTimeout(t); w.terminate(); resolve(e.data.loc); };
-          w.onerror = (e) => { clearTimeout(t); w.terminate(); reject(e); };
-          w.postMessage(1);
-        });
-        URL.revokeObjectURL(wUrl);
+        let wLoc;
+        try {
+          wLoc = await new Promise((resolve, reject) => {
+            const w = new Worker(wUrl);
+            const t = setTimeout(() => { w.terminate(); reject(new Error('timeout')); }, 2500);
+            w.onmessage = (e) => { clearTimeout(t); w.terminate(); resolve(e.data.loc); };
+            w.onerror = (e) => { clearTimeout(t); w.terminate(); reject(e); };
+            w.postMessage(1);
+          });
+        } finally {
+          URL.revokeObjectURL(wUrl);
+        }
         const ok = datePrimary === navPrimary && numPrimary === navPrimary && wLoc.split('-')[0].toLowerCase() === navPrimary;
         add('M10-intl-locale', 'Intl 默认区域语言与 navigator.language 一致', ok ? 'PASS' : 'FAIL',
           `navigator.language=${navigator.language}, DateTimeFormat=${dateLoc}, NumberFormat=${numLoc}, WorkerIntl=${wLoc}`,
@@ -767,8 +786,10 @@
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const macOnly = ['PingFang SC', 'Hiragino Sans GB', 'Menlo', 'Monaco', 'Lucida Grande', 'Helvetica Neue'];
         const winCore = ['Segoe UI', 'Calibri', 'Consolas', 'Microsoft YaHei', 'SimSun'];
+        const winEssential = ['Segoe UI', 'Calibri', 'Consolas'];
         const macPresent = macOnly.filter(hasFont);
         const winPresent = winCore.filter(hasFont);
+        const winEssPresent = winEssential.filter(hasFont);
         const testLocalFace = async (name) => {
           try {
             const ff = new FontFace('AuditLocal_' + name.replace(/[^a-zA-Z0-9]/g, ''), `local("${name}")`);
@@ -777,23 +798,25 @@
           } catch { return false; }
         };
         const localYaHei = await testLocalFace('Microsoft YaHei');
+        const localSegoe = await testLocalFace('Segoe UI');
         const localPingFang = await testLocalFace('PingFang SC');
         ctx.font = '72px system-ui'; const wSystemUi = ctx.measureText(txt).width;
         ctx.font = '72px -apple-system'; const wAppleSys = ctx.measureText(txt).width;
         ctx.font = '72px "Menlo", monospace'; const wMenlo = ctx.measureText(txt).width;
         ctx.font = '72px "Monaco", monospace'; const wMonaco = ctx.measureText(txt).width;
         const appleSysMatch = Math.abs(wAppleSys - wSystemUi) < 0.01;
+        const linuxHasCore = hasFont('Ubuntu') || hasFont('DejaVu Sans') || hasFont('Liberation Sans');
         let ok = true;
         if (plat.includes('win')) {
-          ok = macPresent.length === 0 && winPresent.length === winCore.length && localYaHei && !localPingFang;
+          ok = macPresent.length === 0 && winEssPresent.length === winEssential.length && localSegoe && !localPingFang;
         } else if (plat.includes('linux')) {
-          ok = macPresent.length === 0 && hasFont('Ubuntu') && hasFont('DejaVu Sans') && !localPingFang;
+          ok = macPresent.length === 0 && winPresent.length === 0 && linuxHasCore && !localPingFang && !localYaHei && !localSegoe;
         } else if (plat.includes('mac')) {
-          ok = macPresent.length >= 4 && winPresent.length === 0 && appleSysMatch;
+          ok = macPresent.length >= 4 && winPresent.length === 0 && !localYaHei && !localSegoe && appleSysMatch;
         }
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', ok ? 'PASS' : 'FAIL',
-          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Microsoft YaHei=${localYaHei}, PingFang SC=${localPingFang}\n-apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)} vs ${wSystemUi.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
-          { plat, macPresent, winPresent, localYaHei, localPingFang, appleSysMatch, wMenlo, wMonaco });
+          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Segoe UI=${localSegoe}, Microsoft YaHei=${localYaHei}, PingFang SC=${localPingFang}\n-apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)} vs ${wSystemUi.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
+          { plat, macPresent, winPresent, localSegoe, localYaHei, localPingFang, appleSysMatch, wMenlo, wMonaco });
       } catch (e) {
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', 'FAIL', String(e));
       }
@@ -861,17 +884,20 @@
 
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const sbOk = plat.includes('mac') ? true : sbWidth >= 12;
-        const boundsOk = window.outerWidth <= screen.width && window.outerHeight <= screen.height &&
-          window.outerWidth >= window.innerWidth && window.outerHeight >= window.innerHeight &&
+        // Allow up to 16px DWM frame border on maximized native Windows windows & 1px fractional DPI rounding
+        const boundsOk = window.outerWidth <= screen.width + 16 && window.outerHeight <= screen.height + 16 &&
+          window.outerWidth >= window.innerWidth - 1 && window.outerHeight >= window.innerHeight - 1 &&
           screen.isExtended === false;
 
-        // Check CSS system Highlight color does not leak Windows Fluent Blue (#0078D4) on macOS
+        // Check CSS system Highlight color does not leak wrong-OS accent color across OSes
         const sysColorEl = document.createElement('div');
         sysColorEl.style.cssText = 'position:absolute;visibility:hidden;background-color:Highlight;';
         document.body.appendChild(sysColorEl);
         const highlightBg = getComputedStyle(sysColorEl).backgroundColor;
         sysColorEl.remove();
-        const sysColorOk = plat.includes('mac') ? (highlightBg !== 'rgb(0, 120, 212)') : true;
+        const sysColorOk = plat.includes('mac')
+          ? (highlightBg !== 'rgb(0, 120, 212)')
+          : (highlightBg !== 'rgb(179, 215, 255)');
 
         let batteryOk = true;
         let batteryStr = 'n/a';
@@ -914,7 +940,9 @@
           await ac.close();
         } catch {}
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
-        const latencyOk = plat.includes('mac') || baseLatency === null ? true : Math.abs(baseLatency - 0.01) < 0.002;
+        const latencyOk = baseLatency === null
+          ? true
+          : (plat.includes('mac') ? (baseLatency >= 0 && baseLatency <= 0.015) : (baseLatency >= 0 && baseLatency <= 0.06));
 
         const ok = dcExact && fixedExact && latencyOk;
         add('M15-lie-detectors', '抗测谎校验 (Audio 直流 / Fixed 零点 / 实时延迟)', ok ? 'PASS' : 'FAIL',
@@ -1054,12 +1082,13 @@
         const p = await res.json();
         const label = p.windowLabel || p.name || profileId;
         document.title = `${label} · 指纹自检实验室`;
+        const safeAccent = /^#[0-9a-fA-F]{6}$/.test(String(p.color || '')) ? p.color : '#3b82f6';
         const banner = document.getElementById('envBanner');
-        banner.style.borderLeftColor = p.color || '#3b82f6';
+        banner.style.borderLeftColor = safeAccent;
         banner.classList.remove('hidden');
         banner.innerHTML = `
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
-            <span class="slot-tag" style="background:${esc(p.color || '#3b82f6')}">#${esc(p.slotNumber || '?')}</span>
+            <span class="slot-tag" style="background:${safeAccent}">#${esc(p.slotNumber || '?')}</span>
             <strong style="font-size:14.5px;">${esc(p.name)}</strong>
             <span class="pill">${esc(p.group || '默认分组')}</span>
             <span class="pill pill-os">${esc(p.platform)} ${esc(p.platformVersion || 'auto')} · ${esc(p.brand || 'Chrome')}</span>

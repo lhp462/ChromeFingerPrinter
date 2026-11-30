@@ -11,6 +11,7 @@ import {
   parseProxySpec,
   isIpLiteral,
   hashProxyKey,
+  redactProxyUrl,
   createLocalAuthProxyRelay,
   probeProxyExitIp,
   probeProxyLatency,
@@ -70,6 +71,10 @@ const MIME_TYPES = {
 // Runtime state
 /** @type {Map<string, { proc: import('node:child_process').ChildProcess, pid: number, cdpPort: number, startedAt: string, args: string[], logs: string[] }>} */
 const runningInstances = new Map();
+/** @type {Map<string, Promise<any>>} */
+const launchingProfiles = new Map();
+/** @type {Set<number>} */
+const reservedCdpPorts = new Set();
 /** @type {Set<import('node:http').ServerResponse>} */
 const sseClients = new Set();
 /** @type {Map<string, any>} */
@@ -78,6 +83,124 @@ const latestAuditReports = new Map();
 const proxyLatencyCache = new Map();
 /** @type {Map<string, Promise<any>>} */
 const proxyLatencyInFlight = new Map();
+/** @type {Map<string, Promise<any>>} */
+const fileWriteLocks = new Map();
+
+function withFileLock(filePath, fn) {
+  const prev = fileWriteLocks.get(filePath) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const settled = next.then(() => {}, () => {});
+  fileWriteLocks.set(filePath, settled);
+  return next;
+}
+
+const ALLOWED_BINARY_NAMES = new Set([
+  'chrome.exe', 'chromium.exe', 'msedge.exe', 'brave.exe',
+  'chromium', 'chrome', 'google chrome', 'microsoft edge', 'brave browser',
+]);
+
+function isAllowedBrowserBinaryPath(binPath) {
+  if (!binPath) return false;
+  const base = path.basename(String(binPath)).toLowerCase();
+  return ALLOWED_BINARY_NAMES.has(base);
+}
+
+const BLOCKED_CUSTOM_FLAGS = new Set([
+  '--gpu-launcher',
+  '--renderer-cmd-prefix',
+  '--utility-cmd-prefix',
+  '--browser-cmd-prefix',
+  '--plugin-launcher',
+  '--nacl-loader-cmd-prefix',
+  '--user-data-dir',
+  '--remote-debugging-port',
+  '--remote-debugging-address',
+  '--remote-debugging-pipe',
+  '--remote-allow-origins',
+  '--load-extension',
+  '--disable-extensions-except',
+  '--no-sandbox',
+  '--disable-web-security',
+  '--allow-file-access-from-files',
+  '--proxy-pac-url',
+  '--disk-cache-dir',
+]);
+
+function sanitizeCustomArgs(raw) {
+  const tokens = splitShellArgs(String(raw || '').trim());
+  const safe = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok.startsWith('-')) continue;
+    const eqIdx = tok.indexOf('=');
+    const flagName = (eqIdx !== -1 ? tok.slice(0, eqIdx) : tok).toLowerCase();
+    if (BLOCKED_CUSTOM_FLAGS.has(flagName) || flagName.endsWith('-cmd-prefix') || flagName.endsWith('-launcher')) {
+      if (eqIdx === -1 && i + 1 < tokens.length && !tokens[i + 1].startsWith('-')) {
+        i++; // skip paired value argument
+      }
+      continue;
+    }
+    safe.push(tok);
+  }
+  return safe.join(' ');
+}
+
+function sanitizeStartupUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.toLowerCase() === 'about:blank') return 'about:blank';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.toString();
+    }
+  } catch {}
+  return '';
+}
+
+function generateSecureSeed() {
+  const buf = crypto.randomBytes(6);
+  const val = BigInt(`0x${buf.toString('hex')}`);
+  return String(val || 100000001n);
+}
+
+function canonicalizeSeed(seed) {
+  const s = String(seed || '').trim();
+  if (/^\d+$/.test(s)) {
+    try {
+      const n = BigInt(s);
+      if (n <= 18446744073709551615n) return n.toString();
+    } catch {}
+  }
+  return s;
+}
+
+const WIN_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+function resolveProfileDataDir(profileId) {
+  const id = String(profileId || '').trim();
+  if (!id || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || WIN_RESERVED_NAMES.test(id)) {
+    throw new Error('无效的环境 ID');
+  }
+  const dir = path.resolve(USER_DATA_ROOT, id);
+  const root = path.resolve(USER_DATA_ROOT);
+  if (dir === root || !isPathInsideDir(dir, root)) {
+    throw new Error('非法的环境数据目录路径');
+  }
+  return dir;
+}
+
+function clampInt(val, min, max, fallback = 0) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  const i = Math.round(n);
+  return i >= min && i <= max ? i : fallback;
+}
+
+function clampFloat(val, min, max, fallback = 0) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return n >= min && n <= max ? n : fallback;
+}
 
 function buildDirectLatency() {
   return { ok: false, status: 'direct', latencyMs: null, checkedAt: null, proxyHash: '' };
@@ -185,7 +308,11 @@ async function ensureDirs() {
 
 function broadcastEvent(type, payload) {
   const msg = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
-  for (const res of sseClients) {
+  for (const res of [...sseClients]) {
+    if (res.writableEnded || res.destroyed) {
+      sseClients.delete(res);
+      continue;
+    }
     try {
       res.write(msg);
     } catch {
@@ -204,7 +331,7 @@ async function readJsonFile(filePath, fallback) {
 }
 
 async function writeJsonFile(filePath, data) {
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
   const maxAttempts = IS_WIN ? 5 : 1;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -384,7 +511,7 @@ async function detectBinary(customPath = '') {
     }
   }
   for (const binPath of pathsToCheck) {
-    if (!binPath) continue;
+    if (!binPath || !isAllowedBrowserBinaryPath(binPath)) continue;
     try {
       const stat = await fs.stat(binPath);
       if (!stat.isFile()) continue;
@@ -451,11 +578,16 @@ function defaultProfiles() {
     screenWidth: 1512,
     screenHeight: 982,
     deviceScaleFactor: 2,
+    maxTouchPoints: 0,
     timezone: 'Asia/Shanghai',
     lang: 'zh-CN',
     acceptLang: 'zh-CN,zh,en-US,en',
     location: '',
     proxyServer: '',
+    proxyLeakProtection: true,
+    webrtcMode: 'disable_non_proxied_udp',
+    webrtcPublicIp: '',
+    lowMemoryMode: false,
     disableSpoofing: [],
     stealthCdp: false,
     startupUrl: `http://${HOST}:${PORT}/audit`,
@@ -480,11 +612,16 @@ function defaultProfiles() {
     screenWidth: 1920,
     screenHeight: 1080,
     deviceScaleFactor: 1,
+    maxTouchPoints: -1,
     timezone: IS_WIN ? 'Asia/Shanghai' : 'America/Los_Angeles',
     lang: IS_WIN ? 'zh-CN' : 'en-US',
     acceptLang: IS_WIN ? 'zh-CN,zh,en-US,en' : 'en-US,en',
     location: IS_WIN ? '' : '34.0522,-118.2437,50',
     proxyServer: '',
+    proxyLeakProtection: true,
+    webrtcMode: 'disable_non_proxied_udp',
+    webrtcPublicIp: '',
+    lowMemoryMode: false,
     disableSpoofing: [],
     stealthCdp: false,
     startupUrl: `http://${HOST}:${PORT}/audit`,
@@ -508,7 +645,10 @@ async function getProfiles() {
 function sanitizeProfile(input, existing = null) {
   const now = new Date().toISOString();
   const id = existing?.id || input.id || `prof-${crypto.randomBytes(4).toString('hex')}`;
-  const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
+  let safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!safeId || WIN_RESERVED_NAMES.test(safeId)) {
+    safeId = `prof-${crypto.randomBytes(4).toString('hex')}`;
+  }
   const platform = ['macos', 'windows', 'linux'].includes(String(input.platform || '').toLowerCase())
     ? String(input.platform).toLowerCase()
     : HOST_FP_PLATFORM;
@@ -519,37 +659,42 @@ function sanitizeProfile(input, existing = null) {
   const parsedTouch = (rawTouch === '' || rawTouch === null || rawTouch === undefined) ? -1 : Number(rawTouch);
   const maxTouchPoints = Number.isInteger(parsedTouch) && parsedTouch >= 0 && parsedTouch <= 20 ? parsedTouch : -1;
 
+  const rawSw = Number(input.screenWidth || 0);
+  const rawSh = Number(input.screenHeight || 0);
+  const screenWidth = rawSw > 0 ? clampInt(rawSw, 320, 7680, 0) : 0;
+  const screenHeight = rawSh > 0 ? clampInt(rawSh, 240, 4320, 0) : 0;
+
   return {
-    id: safeId || `prof-${crypto.randomBytes(4).toString('hex')}`,
+    id: safeId,
     name: String(input.name || '未命名环境').trim().slice(0, 80),
     group: String(input.group || '默认分组').trim().slice(0, 40),
     color: /^#[0-9a-fA-F]{6}$/.test(String(input.color || '')) ? input.color : '#3b82f6',
     notes: String(input.notes || '').slice(0, 500),
-    fingerprint: String(input.fingerprint || Math.floor(100000000 + Math.random() * 4000000000)).trim(),
+    fingerprint: String(input.fingerprint || generateSecureSeed()).trim(),
     platform,
-    platformVersion: String(input.platformVersion || '').trim(),
-    brand: String(input.brand || 'Chrome').trim(),
-    brandVersion: String(input.brandVersion || '').trim(),
-    hardwareConcurrency: input.hardwareConcurrency ? Number(input.hardwareConcurrency) : 0,
-    screenWidth: input.screenWidth ? Number(input.screenWidth) : 0,
-    screenHeight: input.screenHeight ? Number(input.screenHeight) : 0,
-    deviceScaleFactor: input.deviceScaleFactor ? Number(input.deviceScaleFactor) : 0,
+    platformVersion: String(input.platformVersion || '').trim().slice(0, 32),
+    brand: String(input.brand || 'Chrome').trim().slice(0, 32),
+    brandVersion: String(input.brandVersion || '').trim().slice(0, 32),
+    hardwareConcurrency: Number(input.hardwareConcurrency || 0) > 0 ? clampInt(input.hardwareConcurrency, 1, 128, 0) : 0,
+    screenWidth,
+    screenHeight,
+    deviceScaleFactor: Number(input.deviceScaleFactor || 0) > 0 ? clampFloat(input.deviceScaleFactor, 0.5, 4, 0) : 0,
     maxTouchPoints,
-    timezone: String(input.timezone || '').trim(),
-    lang: String(input.lang || '').trim(),
-    acceptLang: String(input.acceptLang || '').trim(),
-    location: String(input.location || '').trim(),
-    proxyServer: String(input.proxyServer || '').trim(),
+    timezone: String(input.timezone || '').trim().slice(0, 64),
+    lang: String(input.lang || '').trim().slice(0, 32),
+    acceptLang: String(input.acceptLang || '').trim().slice(0, 128),
+    location: String(input.location || '').trim().slice(0, 64),
+    proxyServer: String(input.proxyServer || '').trim().slice(0, 512),
     proxyLeakProtection: input.proxyLeakProtection === undefined ? true : Boolean(input.proxyLeakProtection),
     webrtcMode: ['disable_non_proxied_udp', 'spoof_public_ip', 'default'].includes(String(input.webrtcMode || ''))
       ? String(input.webrtcMode)
       : 'disable_non_proxied_udp',
-    webrtcPublicIp: String(input.webrtcPublicIp || '').trim(),
+    webrtcPublicIp: String(input.webrtcPublicIp || '').trim().slice(0, 64),
     lowMemoryMode: Boolean(input.lowMemoryMode),
     disableSpoofing,
     stealthCdp: Boolean(input.stealthCdp),
-    startupUrl: String(input.startupUrl || '').trim(),
-    customArgs: String(input.customArgs || '').trim(),
+    startupUrl: sanitizeStartupUrl(input.startupUrl),
+    customArgs: sanitizeCustomArgs(input.customArgs),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -686,7 +831,8 @@ public static class WinFocusHelper {
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
   public static bool FocusPid(uint targetPid) {
-    IntPtr chromeMain = IntPtr.Zero;
+    IntPtr visibleChrome = IntPtr.Zero;
+    IntPtr hiddenChrome = IntPtr.Zero;
     IntPtr fallback = IntPtr.Zero;
     EnumWindows((hWnd, lParam) => {
       uint p;
@@ -697,15 +843,19 @@ public static class WinFocusHelper {
       var cls = new StringBuilder(64);
       GetClassName(hWnd, cls, cls.Capacity);
       if (cls.ToString() == "Chrome_WidgetWin_1") {
-        chromeMain = hWnd;
-        return false;
+        if (IsWindowVisible(hWnd) || IsIconic(hWnd)) {
+          visibleChrome = hWnd;
+          return false;
+        }
+        if (hiddenChrome == IntPtr.Zero) hiddenChrome = hWnd;
+        return true;
       }
       if (fallback == IntPtr.Zero && IsWindowVisible(hWnd)) {
         fallback = hWnd;
       }
       return true;
     }, IntPtr.Zero);
-    IntPtr found = chromeMain != IntPtr.Zero ? chromeMain : fallback;
+    IntPtr found = visibleChrome != IntPtr.Zero ? visibleChrome : (hiddenChrome != IntPtr.Zero ? hiddenChrome : fallback);
     if (found == IntPtr.Zero) return false;
     if (IsIconic(found)) ShowWindow(found, 9);
     else if (!IsWindowVisible(found)) ShowWindow(found, 5);
@@ -726,10 +876,18 @@ if ([WinFocusHelper]::FocusPid(${targetPid})) { Write-Output "OK" } else { Write
 
 async function sendCdpCommand(wsUrl, method, params = {}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const ws = new WebSocket(wsUrl);
-    const timer = setTimeout(() => {
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       try { ws.close(); } catch {}
-      reject(new Error(`CDP timeout: ${method}`));
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => {
+      finish(new Error(`CDP timeout: ${method}`));
     }, 4000);
     ws.onopen = () => {
       ws.send(JSON.stringify({ id: 1, method, params }));
@@ -738,16 +896,16 @@ async function sendCdpCommand(wsUrl, method, params = {}) {
       try {
         const msg = JSON.parse(String(ev.data));
         if (msg.id === 1) {
-          clearTimeout(timer);
-          try { ws.close(); } catch {}
-          if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else resolve(msg.result);
+          if (msg.error) finish(new Error(msg.error.message || JSON.stringify(msg.error)));
+          else finish(null, msg.result);
         }
       } catch {}
     };
     ws.onerror = (e) => {
-      clearTimeout(timer);
-      reject(new Error(`CDP websocket error: ${e?.message || 'failed'}`));
+      finish(new Error(`CDP websocket error: ${e?.message || 'failed'}`));
+    };
+    ws.onclose = () => {
+      finish(new Error(`CDP websocket closed before reply: ${method}`));
     };
   });
 }
@@ -829,7 +987,7 @@ function normalizeAuditUrl(rawUrl, profileId) {
 }
 
 function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber = 0, runtimeOverrides = {}) {
-  const userDataDir = path.join(USER_DATA_ROOT, profile.id);
+  const userDataDir = resolveProfileDataDir(profile.id);
   const windowLabel = buildWindowLabel(profile, slotNumber);
   const args = [
     `--user-data-dir=${userDataDir}`,
@@ -841,7 +999,7 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
   ];
 
   // Gently stagger window position when multiple profiles are launched so windows don't fully overlap
-  const extraCustom = splitShellArgs(profile.customArgs);
+  const extraCustom = splitShellArgs(sanitizeCustomArgs(profile.customArgs));
   const hasCustomPos = extraCustom.some((a) => a.startsWith('--window-position'));
   if (!hasCustomPos && slotNumber > 0) {
     const x = 60 + ((slotNumber - 1) % 8) * 44;
@@ -854,8 +1012,10 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
   if (!hasCustomSize && profile.screenWidth > 0 && profile.screenHeight > 0) {
     const plat = String(profile.platform || HOST_FP_PLATFORM).toLowerCase();
     const barReserve = plat === 'macos' ? 40 : 48;
-    const targetW = Math.max(640, Math.min(1280, profile.screenWidth - 40));
-    const targetH = Math.max(480, Math.min(860, profile.screenHeight - barReserve - 20));
+    const availW = Math.max(320, profile.screenWidth - 40);
+    const availH = Math.max(240, profile.screenHeight - barReserve - 20);
+    const targetW = Math.min(profile.screenWidth, Math.min(1280, availW));
+    const targetH = Math.min(profile.screenHeight, Math.min(800, availH));
     args.push(`--window-size=${targetW},${targetH}`);
   }
 
@@ -882,12 +1042,12 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
   if (profile.acceptLang) args.push(`--accept-lang=${profile.acceptLang}`);
   if (profile.location) args.push(`--fingerprint-location=${profile.location}`);
 
-  // Proxy + DNS/QUIC leak protection (Mode 2)
+  // Proxy + DNS/QUIC leak protection (Mode 2) — never emit raw credentials in args
   let parsedProxy = null;
   if (profile.proxyServer) {
     try { parsedProxy = parseProxySpec(profile.proxyServer); } catch {}
   }
-  const effectiveProxyUrl = runtimeOverrides.effectiveProxyUrl || parsedProxy?.chromiumProxyUrl || profile.proxyServer;
+  const effectiveProxyUrl = runtimeOverrides.effectiveProxyUrl || parsedProxy?.chromiumProxyUrl || '';
   if (effectiveProxyUrl) {
     args.push(`--proxy-server=${effectiveProxyUrl}`);
     if (profile.proxyLeakProtection !== false) {
@@ -948,9 +1108,10 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
     args.push(...extraCustom);
   }
 
-  const targetUrl = normalizeAuditUrl(startupUrlOverride || profile.startupUrl, profile.id);
+  const rawUrl = sanitizeStartupUrl(startupUrlOverride || profile.startupUrl);
+  const targetUrl = normalizeAuditUrl(rawUrl, profile.id);
   if (targetUrl) {
-    args.push(targetUrl);
+    args.push('--', targetUrl);
   }
   return args;
 }
@@ -967,9 +1128,13 @@ function isPortFree(port) {
 }
 
 async function allocateCdpPort(basePort) {
+  const safeBase = clampInt(basePort, 1024, 65000, 19222);
   const used = new Set([...runningInstances.values()].map((i) => i.cdpPort));
-  for (let p = basePort; p < basePort + 200; p++) {
-    if (!used.has(p) && (await isPortFree(p))) return p;
+  for (let p = safeBase; p < Math.min(65535, safeBase + 200); p++) {
+    if (!used.has(p) && !reservedCdpPorts.has(p) && (await isPortFree(p))) {
+      reservedCdpPorts.add(p);
+      return p;
+    }
   }
   throw new Error('没有可用的本地 CDP 调试端口');
 }
@@ -1000,6 +1165,22 @@ async function fetchCdpInfo(port) {
 }
 
 async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
+  const inflight = launchingProfiles.get(profile.id);
+  if (inflight) {
+    return inflight;
+  }
+  const task = launchProfileImpl(profile, startupUrlOverride, slotNumber);
+  launchingProfiles.set(profile.id, task);
+  try {
+    return await task;
+  } finally {
+    if (launchingProfiles.get(profile.id) === task) {
+      launchingProfiles.delete(profile.id);
+    }
+  }
+}
+
+async function launchProfileImpl(profile, startupUrlOverride = '', slotNumber = 0) {
   if (runningInstances.has(profile.id)) {
     const existing = runningInstances.get(profile.id);
     if (startupUrlOverride) {
@@ -1015,197 +1196,209 @@ async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
     throw new Error(`未找到浏览器可执行文件：${binary.path}`);
   }
 
-  const userDataDir = path.join(USER_DATA_ROOT, profile.id);
+  const userDataDir = resolveProfileDataDir(profile.id);
   await fs.mkdir(userDataDir, { recursive: true });
   await syncProfileChromeBranding(userDataDir, profile, slotNumber);
 
   // If proxy has username:password authentication, spin up a local loopback auth relay
   let relay = null;
-  let effectiveProxyUrl = '';
-  const startupNotices = [];
-  if (profile.proxyServer) {
-    const spec = parseProxySpec(profile.proxyServer);
-    if (spec?.hasAuth) {
-      relay = await createLocalAuthProxyRelay(spec);
-      effectiveProxyUrl = relay.chromiumProxyUrl;
-      startupNotices.push(`[ProxyRelay] 已为认证代理启动本地免密中转 ${effectiveProxyUrl} -> ${spec.scheme}://${spec.host}:${spec.port}`);
+  let cdpPort = 0;
+  let handedOffToEntry = false;
+  try {
+    let effectiveProxyUrl = '';
+    const startupNotices = [];
+    if (profile.proxyServer) {
+      const spec = parseProxySpec(profile.proxyServer);
+      if (spec?.hasAuth) {
+        relay = await createLocalAuthProxyRelay(spec);
+        effectiveProxyUrl = relay.chromiumProxyUrl;
+        startupNotices.push(`[ProxyRelay] 已为认证代理启动本地免密中转 ${effectiveProxyUrl} -> ${spec.scheme}://${spec.host}:${spec.port}`);
+      }
     }
-  }
 
-  // Mode 3 (optional): resolve WebRTC spoofed public IP (manual or auto-probed via proxy)
-  let resolvedWebrtcIp = '';
-  if (profile.webrtcMode === 'spoof_public_ip') {
-    if (profile.webrtcPublicIp) {
-      resolvedWebrtcIp = profile.webrtcPublicIp;
-      startupNotices.push(`[WebRTC Mode 3] 使用指定公网伪装 IP: ${resolvedWebrtcIp}`);
-    } else {
-      const probe = await probeProxyExitIp(profile.proxyServer || '', 7000);
-      if (probe.ok && probe.ip) {
-        resolvedWebrtcIp = probe.ip;
-        startupNotices.push(`[WebRTC Mode 3] 自动探测出口 IP 成功: ${resolvedWebrtcIp}${probe.country ? ` (${probe.country} ${probe.city || ''})` : ''} (${probe.latencyMs}ms)`);
+    // Mode 3 (optional): resolve WebRTC spoofed public IP (manual or auto-probed via proxy)
+    let resolvedWebrtcIp = '';
+    if (profile.webrtcMode === 'spoof_public_ip') {
+      if (profile.webrtcPublicIp) {
+        resolvedWebrtcIp = profile.webrtcPublicIp;
+        startupNotices.push(`[WebRTC Mode 3] 使用指定公网伪装 IP: ${resolvedWebrtcIp}`);
       } else {
-        startupNotices.push(`[WebRTC Mode 3] 自动探测出口 IP 失败 (${probe.error || 'unknown'})，已降级为 Mode 2 零泄露保护`);
+        const probe = await probeProxyExitIp(profile.proxyServer || '', 7000);
+        if (probe.ok && probe.ip) {
+          resolvedWebrtcIp = probe.ip;
+          startupNotices.push(`[WebRTC Mode 3] 自动探测出口 IP 成功: ${resolvedWebrtcIp}${probe.country ? ` (${probe.country} ${probe.city || ''})` : ''} (${probe.latencyMs}ms)`);
+        } else {
+          startupNotices.push(`[WebRTC Mode 3] 自动探测出口 IP 失败 (${redactProxyUrl(probe.error || 'unknown')})，已降级为 Mode 2 零泄露保护`);
+        }
       }
     }
-  }
 
-  const cdpPort = await allocateCdpPort(settings.baseCdpPort || 19222);
-  const args = buildLaunchArgs(profile, cdpPort, startupUrlOverride, slotNumber, {
-    effectiveProxyUrl,
-    resolvedWebrtcIp,
-  });
+    cdpPort = await allocateCdpPort(settings.baseCdpPort || 19222);
+    const args = buildLaunchArgs(profile, cdpPort, startupUrlOverride, slotNumber, {
+      effectiveProxyUrl,
+      resolvedWebrtcIp,
+    });
 
-  const childEnv = { ...process.env };
-  if (profile.lang && !IS_WIN) {
-    const posixLocale = `${profile.lang.replace(/-/g, '_')}.UTF-8`;
-    childEnv.LANG = posixLocale;
-    childEnv.LC_ALL = posixLocale;
-  }
-
-  // Check obvious CPU architecture mismatch before spawning
-  if (IS_MAC && os.arch() === 'x64' && binary.arch === 'arm64') {
-    if (relay) relay.close();
-    throw new Error(`架构不兼容：当前为 Intel Mac (x64)，无法运行 Apple Silicon (arm64) 内核 (${binary.path})`);
-  }
-  if (IS_WIN && os.arch() === 'x64' && binary.arch === 'arm64') {
-    if (relay) relay.close();
-    throw new Error(`架构不兼容：当前为 Windows x64，无法运行 ARM64 内核 (${binary.path})`);
-  }
-
-  // IMPORTANT: Never pass windowsHide: true when spawning GUI chrome.exe on Windows!
-  // libuv sets STARTUPINFO.wShowWindow = SW_HIDE, which makes Chrome's main window
-  // launch invisibly (IsWindowVisible=false) when combined with --window-position.
-  const proc = spawn(binary.path, args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
-    windowsHide: false,
-    env: childEnv,
-  });
-  proc.unref();
-
-  const entry = {
-    proc,
-    pid: proc.pid,
-    cdpPort,
-    relay,
-    reattached: false,
-    resolvedWebrtcIp,
-    slotNumber,
-    windowLabel: buildWindowLabel(profile, slotNumber),
-    startedAt: new Date().toISOString(),
-    args,
-    logs: [...startupNotices],
-  };
-  runningInstances.set(profile.id, entry);
-
-  const earlyStderr = [];
-  const pushLog = (stream, chunk) => {
-    const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean);
-    for (const line of lines) {
-      if (stream === 'ERR' && earlyStderr.length < 8) earlyStderr.push(line);
-      const formatted = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] [${stream}] ${line}`;
-      entry.logs.push(formatted);
-      if (entry.logs.length > 300) entry.logs.shift();
-      broadcastEvent('log', { profileId: profile.id, line: formatted });
+    const childEnv = { ...process.env };
+    if (profile.lang && !IS_WIN) {
+      const posixLocale = `${profile.lang.replace(/-/g, '_')}.UTF-8`;
+      childEnv.LANG = posixLocale;
+      childEnv.LC_ALL = posixLocale;
     }
-  };
 
-  proc.stdout.on('data', (c) => pushLog('OUT', c));
-  proc.stderr.on('data', (c) => pushLog('ERR', c));
-
-  let resolveEarlyFail = null;
-  const earlyFailPromise = new Promise((resolve) => {
-    resolveEarlyFail = resolve;
-  });
-
-  const cleanupEntry = (exitInfo) => {
-    if (entry.relay) {
-      entry.relay.close();
-      entry.relay = null;
+    // Check obvious CPU architecture mismatch before spawning
+    if (IS_MAC && os.arch() === 'x64' && binary.arch === 'arm64') {
+      throw new Error(`架构不兼容：当前为 Intel Mac (x64)，无法运行 Apple Silicon (arm64) 内核 (${binary.path})`);
     }
-    if (runningInstances.get(profile.id) === entry) {
-      runningInstances.delete(profile.id);
-      broadcastEvent('status', {
-        profileId: profile.id,
-        running: false,
-        ...exitInfo,
-      });
+    if (IS_WIN && os.arch() === 'x64' && binary.arch === 'arm64') {
+      throw new Error(`架构不兼容：当前为 Windows x64，无法运行 ARM64 内核 (${binary.path})`);
     }
-  };
 
-  proc.on('error', (err) => {
-    pushLog('ERR', Buffer.from(`spawn error: ${err?.message || err}`));
-    cleanupEntry({ exitCode: -1, signal: null });
-    if (resolveEarlyFail) resolveEarlyFail({ kind: 'error', err });
-  });
+    // IMPORTANT: Never pass windowsHide: true when spawning GUI chrome.exe on Windows!
+    // libuv sets STARTUPINFO.wShowWindow = SW_HIDE, which makes Chrome's main window
+    // launch invisibly (IsWindowVisible=false) when combined with --window-position.
+    const proc = spawn(binary.path, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+      windowsHide: false,
+      env: childEnv,
+    });
+    proc.unref();
 
-  proc.on('exit', (code, signal) => {
-    cleanupEntry({ exitCode: code, signal });
-    if (resolveEarlyFail) resolveEarlyFail({ kind: 'exit', code, signal });
-  });
+    const entry = {
+      proc,
+      pid: proc.pid,
+      cdpPort,
+      relay,
+      reattached: false,
+      resolvedWebrtcIp,
+      slotNumber,
+      windowLabel: buildWindowLabel(profile, slotNumber),
+      startedAt: new Date().toISOString(),
+      args,
+      logs: [...startupNotices],
+    };
+    handedOffToEntry = true;
+    runningInstances.set(profile.id, entry);
+    reservedCdpPorts.delete(cdpPort);
+    cdpPort = 0;
 
-  // Wait briefly to catch immediate launch failures (Gatekeeper SIGKILL, SmartScreen/Zone.Identifier,
-  // missing DLL 0xC0000135, broken unzip, bad arch) instead of falsely reporting "已启动".
-  const earlyResult = await Promise.race([
-    earlyFailPromise,
-    new Promise((resolve) => setTimeout(() => resolve(null), 650)),
-  ]);
-  resolveEarlyFail = null;
+    const earlyStderr = [];
+    const pushLog = (stream, chunk) => {
+      const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        if (stream === 'ERR' && earlyStderr.length < 8) earlyStderr.push(line);
+        const formatted = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] [${stream}] ${line}`;
+        entry.logs.push(formatted);
+        if (entry.logs.length > 300) entry.logs.shift();
+        broadcastEvent('log', { profileId: profile.id, line: formatted });
+      }
+    };
 
-  if (earlyResult) {
-    const hints = [];
-    if (IS_MAC) {
-      const appIdx = binary.path.indexOf('.app/');
-      const appBundle = appIdx !== -1 ? binary.path.slice(0, appIdx + 4) : binary.path;
-      const qCheck = await execFileText('xattr', ['-p', 'com.apple.quarantine', appBundle], 2000);
-      if (qCheck.ok || earlyResult.signal === 'SIGKILL') {
-        hints.push(`疑似被 macOS Gatekeeper 隔离拦截，请在终端执行：xattr -cr "${appBundle}"`);
+    proc.stdout.on('data', (c) => pushLog('OUT', c));
+    proc.stderr.on('data', (c) => pushLog('ERR', c));
+
+    let resolveEarlyFail = null;
+    const earlyFailPromise = new Promise((resolve) => {
+      resolveEarlyFail = resolve;
+    });
+
+    const cleanupEntry = (exitInfo) => {
+      if (entry.relay) {
+        entry.relay.close();
+        entry.relay = null;
       }
-    } else if (IS_WIN) {
-      const binDir = path.dirname(binary.path);
-      let hasMotw = false;
-      for (const f of [binary.path, path.join(binDir, 'chrome.dll')]) {
-        try {
-          await fs.access(`${f}:Zone.Identifier`, fsSync.constants.F_OK);
-          hasMotw = true;
-          break;
-        } catch {}
+      if (runningInstances.get(profile.id) === entry) {
+        runningInstances.delete(profile.id);
+        broadcastEvent('status', {
+          profileId: profile.id,
+          running: false,
+          ...exitInfo,
+        });
       }
-      if (hasMotw) {
-        hints.push(`检测到 Windows 下载隔离标记 (Zone.Identifier)，请在 PowerShell 执行：Unblock-File -Path "${binDir}\\*"`);
+    };
+
+    proc.on('error', (err) => {
+      pushLog('ERR', Buffer.from(`spawn error: ${err?.message || err}`));
+      cleanupEntry({ exitCode: -1, signal: null });
+      if (resolveEarlyFail) resolveEarlyFail({ kind: 'error', err });
+    });
+
+    proc.on('exit', (code, signal) => {
+      cleanupEntry({ exitCode: code, signal });
+      if (resolveEarlyFail) resolveEarlyFail({ kind: 'exit', code, signal });
+    });
+
+    // Wait briefly to catch immediate launch failures (Gatekeeper SIGKILL, SmartScreen/Zone.Identifier,
+    // missing DLL 0xC0000135, broken unzip, bad arch) instead of falsely reporting "已启动".
+    const earlyResult = await Promise.race([
+      earlyFailPromise,
+      new Promise((resolve) => setTimeout(() => resolve(null), 650)),
+    ]);
+    resolveEarlyFail = null;
+
+    if (earlyResult) {
+      const hints = [];
+      if (IS_MAC) {
+        const appIdx = binary.path.indexOf('.app/');
+        const appBundle = appIdx !== -1 ? binary.path.slice(0, appIdx + 4) : binary.path;
+        const qCheck = await execFileText('xattr', ['-p', 'com.apple.quarantine', appBundle], 2000);
+        if (qCheck.ok || earlyResult.signal === 'SIGKILL') {
+          hints.push(`疑似被 macOS Gatekeeper 隔离拦截，请在终端执行：xattr -cr "${appBundle}"`);
+        }
+      } else if (IS_WIN) {
+        const binDir = path.dirname(binary.path);
+        let hasMotw = false;
+        for (const f of [binary.path, path.join(binDir, 'chrome.dll')]) {
+          try {
+            await fs.access(`${f}:Zone.Identifier`, fsSync.constants.F_OK);
+            hasMotw = true;
+            break;
+          } catch {}
+        }
+        if (hasMotw) {
+          hints.push(`检测到 Windows 下载隔离标记 (Zone.Identifier)，请在 PowerShell 执行：Unblock-File -Path "${binDir}\\*"`);
+        }
+        if (earlyResult.code === -1073741515 || earlyResult.code === 3221225781) {
+          hints.push('错误码 0xC0000135（缺少依赖 DLL）：请确认已完整解压压缩包内的全部 76 个文件，不要单独复制 chrome.exe');
+        } else if (earlyResult.code === -1073741795 || earlyResult.code === 3221225501) {
+          hints.push('错误码 0xC000001D（CPU 指令集不兼容）');
+        }
       }
-      if (earlyResult.code === -1073741515 || earlyResult.code === 3221225781) {
-        hints.push('错误码 0xC0000135（缺少依赖 DLL）：请确认已完整解压压缩包内的全部 76 个文件，不要单独复制 chrome.exe');
-      } else if (earlyResult.code === -1073741795 || earlyResult.code === 3221225501) {
-        hints.push('错误码 0xC000001D（CPU 指令集不兼容）');
-      }
+      const detail = earlyResult.kind === 'error'
+        ? (earlyResult.err?.message || String(earlyResult.err))
+        : `进程立即退出 (code=${earlyResult.code}, signal=${earlyResult.signal || 'none'})`;
+      const stderrHint = earlyStderr.length ? ` | stderr: ${earlyStderr.slice(-2).join(' ; ')}` : '';
+      const hintText = hints.length ? `\n排查建议：${hints.join('；')}` : '';
+      throw new Error(`浏览器启动失败 (${binary.path})：${detail}${stderrHint}${hintText}`);
     }
-    const detail = earlyResult.kind === 'error'
-      ? (earlyResult.err?.message || String(earlyResult.err))
-      : `进程立即退出 (code=${earlyResult.code}, signal=${earlyResult.signal || 'none'})`;
-    const stderrHint = earlyStderr.length ? ` | stderr: ${earlyStderr.slice(-2).join(' ; ')}` : '';
-    const hintText = hints.length ? `\n排查建议：${hints.join('；')}` : '';
-    throw new Error(`浏览器启动失败 (${binary.path})：${detail}${stderrHint}${hintText}`);
+
+    if (IS_WIN && proc.pid) {
+      const launchedPid = proc.pid;
+      setTimeout(() => {
+        if (runningInstances.get(profile.id)?.pid === launchedPid) {
+          focusProcessByPid(launchedPid).catch(() => {});
+        }
+      }, 1000);
+    }
+
+    broadcastEvent('status', {
+      profileId: profile.id,
+      running: true,
+      pid: proc.pid,
+      cdpPort: entry.cdpPort,
+      startedAt: entry.startedAt,
+    });
+
+    return entry;
+  } catch (err) {
+    if (!handedOffToEntry && relay) {
+      try { relay.close(); } catch {}
+    }
+    throw err;
+  } finally {
+    if (cdpPort) reservedCdpPorts.delete(cdpPort);
   }
-
-  if (IS_WIN && proc.pid) {
-    const launchedPid = proc.pid;
-    setTimeout(() => {
-      if (runningInstances.get(profile.id)?.pid === launchedPid) {
-        focusProcessByPid(launchedPid).catch(() => {});
-      }
-    }, 1000);
-  }
-
-  broadcastEvent('status', {
-    profileId: profile.id,
-    running: true,
-    pid: proc.pid,
-    cdpPort,
-    startedAt: entry.startedAt,
-  });
-
-  return entry;
 }
 
 async function tryGracefulCdpClose(cdpPort) {
@@ -1230,75 +1423,66 @@ async function forceKillPidTree(pid) {
     await execFileText('taskkill', ['/PID', String(pid), '/T', '/F'], 4000);
     return;
   }
+  try { process.kill(-pid, 'SIGKILL'); } catch {}
   try { process.kill(pid, 'SIGKILL'); } catch {}
 }
 
-async function stopProfile(profileId) {
+async function stopProfile(profileId, { waitForExitMs = 0 } = {}) {
   const inst = runningInstances.get(profileId);
   if (!inst) return false;
+  const finishDead = () => {
+    if (runningInstances.get(profileId) !== inst) return;
+    if (inst.relay) {
+      inst.relay.close();
+      inst.relay = null;
+    }
+    runningInstances.delete(profileId);
+    broadcastEvent('status', { profileId, running: false });
+  };
   try {
-    if (IS_WIN) {
-      // On Windows, SIGTERM is a hard TerminateProcess; prefer CDP Browser.close
-      // so Chromium flushes cookies/Preferences cleanly without crash-restore dialogs.
-      const closedGracefully = await tryGracefulCdpClose(inst.cdpPort);
-      if (!closedGracefully && inst.pid) {
-        await execFileText('taskkill', ['/PID', String(inst.pid), '/T'], 3000);
+    // Prefer graceful CDP Browser.close on all platforms so cookies/Preferences flush cleanly.
+    const closedGracefully = await tryGracefulCdpClose(inst.cdpPort);
+    if (!closedGracefully) {
+      if (IS_WIN) {
+        if (inst.pid) await execFileText('taskkill', ['/PID', String(inst.pid), '/T'], 3000);
+      } else if (inst.proc && !inst.reattached) {
+        inst.proc.kill('SIGTERM');
+      } else if (inst.pid) {
+        process.kill(inst.pid, 'SIGTERM');
       }
-      if (inst.reattached && inst.pid) {
-        // Reattached processes have no ChildProcess 'exit' event; poll briefly so UI updates promptly.
-        for (let i = 0; i < 10; i++) {
-          if (!isPidAlive(inst.pid)) {
-            if (inst.relay) {
-              inst.relay.close();
-              inst.relay = null;
-            }
-            runningInstances.delete(profileId);
-            broadcastEvent('status', { profileId, running: false });
-            return true;
-          }
-          await new Promise((r) => setTimeout(r, 150));
-        }
-      }
-      setTimeout(async () => {
-        if (runningInstances.has(profileId)) {
-          if (inst.pid && isPidAlive(inst.pid)) {
-            await forceKillPidTree(inst.pid);
-          }
-          if (inst.reattached || !isPidAlive(inst.pid)) {
-            if (inst.relay) {
-              inst.relay.close();
-              inst.relay = null;
-            }
-            runningInstances.delete(profileId);
-            broadcastEvent('status', { profileId, running: false });
-          }
-        }
-      }, 3000);
-      return true;
     }
 
-    if (inst.proc && !inst.reattached) {
-      inst.proc.kill('SIGTERM');
-    } else if (inst.pid) {
-      process.kill(inst.pid, 'SIGTERM');
-    }
-    setTimeout(() => {
-      if (runningInstances.has(profileId)) {
-        try {
-          if (inst.proc && !inst.reattached) inst.proc.kill('SIGKILL');
-          else if (inst.pid) process.kill(inst.pid, 'SIGKILL');
-        } catch {}
-        if (inst.reattached) {
-          runningInstances.delete(profileId);
-          broadcastEvent('status', { profileId, running: false });
+    const pollMs = waitForExitMs > 0 ? waitForExitMs : (inst.reattached ? 1500 : 0);
+    if (pollMs > 0 && inst.pid) {
+      const deadline = Date.now() + pollMs;
+      while (Date.now() < deadline) {
+        if (!isPidAlive(inst.pid)) {
+          finishDead();
+          return true;
         }
+        await new Promise((r) => setTimeout(r, 150));
       }
-    }, 3500);
-  } catch {
-    if (inst.reattached) {
-      runningInstances.delete(profileId);
-      broadcastEvent('status', { profileId, running: false });
+      if (waitForExitMs > 0 && isPidAlive(inst.pid)) {
+        await forceKillPidTree(inst.pid);
+        for (let i = 0; i < 10 && isPidAlive(inst.pid); i++) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        finishDead();
+        return true;
+      }
     }
+
+    setTimeout(async () => {
+      if (runningInstances.get(profileId) !== inst) return;
+      if (inst.pid && isPidAlive(inst.pid)) {
+        await forceKillPidTree(inst.pid);
+      }
+      if (runningInstances.get(profileId) === inst && (inst.reattached || !isPidAlive(inst.pid))) {
+        finishDead();
+      }
+    }, IS_WIN ? 3000 : 3500);
+  } catch {
+    if (inst.reattached) finishDead();
   }
   return true;
 }
@@ -1361,7 +1545,7 @@ if ($procs) { ConvertTo-Json -InputObject @($procs) -Compress } else { '[]' }
       } catch {}
     }
   } else {
-    const res = await execFileText('ps', ['-ax', '-o', 'pid=,command=']);
+    const res = await execFileText('ps', ['-axww', '-o', 'pid=,command=']);
     if (res.ok && res.output) {
       for (const line of res.output.split('\n')) {
         const m = /^\s*(\d+)\s+(.+)$/.exec(line);
@@ -1399,11 +1583,20 @@ if ($procs) { ConvertTo-Json -InputObject @($procs) -Compress } else { '[]' }
 }
 
 let metricsCache = { ts: 0, map: new Map() };
+let metricsInFlight = null;
 let prevWinProcCpu = { ts: 0, samples: new Map() };
 async function collectProcessTreeMetrics() {
   if (runningInstances.size === 0) return new Map();
   const now = Date.now();
   if (now - metricsCache.ts < 3000) return metricsCache.map;
+  if (metricsInFlight) return metricsInFlight;
+  metricsInFlight = collectProcessTreeMetricsImpl(now).finally(() => {
+    metricsInFlight = null;
+  });
+  return metricsInFlight;
+}
+
+async function collectProcessTreeMetricsImpl(now) {
   const byPpid = new Map();
   const selfInfo = new Map();
 
@@ -1621,31 +1814,55 @@ async function readTailLines(filePath, maxBytes = 4096, maxLines = 6) {
 }
 
 function validateApiSecurity(req, method, pathname) {
-  if (!pathname.startsWith('/api/')) return { ok: true };
-  // 1. Validate Host header to block DNS rebinding attacks
-  const hostHeader = String(req.headers.host || '').toLowerCase();
-  const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`]);
-  if (hostHeader && !allowedHosts.has(hostHeader)) {
+  // 1. Validate Host header on ALL routes (including HTML pages) to block DNS rebinding attacks
+  const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+  const hostWithPort = HOST.includes(':') ? `[${HOST}]:${PORT}` : `${HOST}:${PORT}`;
+  const allowedHosts = new Set([
+    `127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`, hostWithPort.toLowerCase(),
+    ...(PORT === 80 ? ['127.0.0.1', 'localhost', '[::1]', HOST.toLowerCase()] : []),
+  ]);
+  if (!hostHeader || !allowedHosts.has(hostHeader)) {
     return { ok: false, status: 403, error: 'Forbidden Host header' };
   }
+  if (!pathname.startsWith('/api/')) return { ok: true };
+
   // 2. Block cross-site browser requests (CSRF protection) while allowing same-origin UI & local CLI
   const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   const origin = String(req.headers.origin || '').toLowerCase();
-  const allowedOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+  const allowedOrigins = new Set([
+    `http://127.0.0.1:${PORT}`,
+    `http://localhost:${PORT}`,
+    `http://[::1]:${PORT}`,
+    `http://${hostWithPort.toLowerCase()}`,
+    ...(PORT === 80 ? ['http://127.0.0.1', 'http://localhost', 'http://[::1]'] : []),
+  ]);
   if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
     return { ok: false, status: 403, error: `Cross-site API request blocked (${secFetchSite})` };
   }
   if (origin && !allowedOrigins.has(origin)) {
     return { ok: false, status: 403, error: `Cross-origin API request blocked (${origin})` };
   }
-  // Extra guard: mutating methods from browsers must not arrive with mismatched referer
-  if (['POST', 'PUT', 'DELETE'].includes(method) && req.headers.referer) {
-    try {
-      const refOrigin = new URL(req.headers.referer).origin.toLowerCase();
+  // Extra guard: mutating methods from browsers must not arrive with mismatched or malformed referer
+  if (['POST', 'PUT', 'DELETE'].includes(method)) {
+    if (req.headers.referer) {
+      let refOrigin = '';
+      try {
+        refOrigin = new URL(req.headers.referer).origin.toLowerCase();
+      } catch {
+        return { ok: false, status: 403, error: 'Malformed Referer header blocked' };
+      }
       if (!allowedOrigins.has(refOrigin)) {
         return { ok: false, status: 403, error: 'Cross-origin Referer blocked' };
       }
-    } catch {}
+    }
+    const contentLen = Number(req.headers['content-length'] || 0);
+    const hasBody = contentLen > 0 || Boolean(req.headers['transfer-encoding']);
+    if (hasBody) {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ct.startsWith('application/json')) {
+        return { ok: false, status: 415, error: 'Content-Type must be application/json' };
+      }
+    }
   }
   return { ok: true };
 }
@@ -1747,7 +1964,10 @@ const server = http.createServer(async (req, res) => {
       });
       res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
       sseClients.add(res);
-      req.on('close', () => sseClients.delete(res));
+      const cleanupSse = () => sseClients.delete(res);
+      req.on('close', cleanupSse);
+      res.on('close', cleanupSse);
+      res.on('error', cleanupSse);
       return;
     }
 
@@ -1757,19 +1977,48 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
         'Accept-CH':
-          'Sec-CH-UA, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Mobile, Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Device-Memory, Sec-CH-Device-Memory',
+          'Sec-CH-UA, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Mobile, Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Device-Memory, Sec-CH-Device-Memory, Sec-CH-DPR, DPR',
       });
       res.end(JSON.stringify({ headers: req.headers }));
       return;
     }
 
-    // Store & retrieve latest self-audit report
+    // Store & retrieve latest self-audit report (strict numeric summary validation)
     if (method === 'POST' && pathname === '/api/audit-report') {
       const report = await readRequestBody(req);
-      const reportId = report.profileId || 'latest';
-      latestAuditReports.set(reportId, { ...report, receivedAt: new Date().toISOString() });
-      latestAuditReports.set('latest', { ...report, receivedAt: new Date().toISOString() });
-      broadcastEvent('audit', { profileId: reportId, summary: report.summary });
+      const rawId = String(report?.profileId || 'latest').trim().slice(0, 64);
+      const reportId = /^[a-zA-Z0-9_-]+$/.test(rawId) ? rawId : 'latest';
+      const rawSummary = report?.summary && typeof report.summary === 'object' ? report.summary : {};
+      const safeSummary = {
+        pass: clampInt(rawSummary.pass, 0, 500, 0),
+        warn: clampInt(rawSummary.warn, 0, 500, 0),
+        fail: clampInt(rawSummary.fail, 0, 500, 0),
+        total: clampInt(rawSummary.total, 0, 500, 0),
+      };
+      const safeChecks = Array.isArray(report?.checks)
+        ? report.checks.slice(0, 100).map((c) => ({
+            id: String(c?.id || '').slice(0, 64),
+            name: String(c?.name || '').slice(0, 160),
+            status: ['PASS', 'WARN', 'FAIL'].includes(String(c?.status)) ? String(c.status) : 'WARN',
+            detail: String(c?.detail || '').slice(0, 4000),
+            data: c?.data,
+          }))
+        : [];
+      const sanitizedReport = {
+        profileId: reportId,
+        timestamp: typeof report?.timestamp === 'string' ? report.timestamp.slice(0, 64) : new Date().toISOString(),
+        summary: safeSummary,
+        checks: safeChecks,
+        receivedAt: new Date().toISOString(),
+      };
+      // Bound map growth to prevent memory exhaustion from bogus profileIds
+      if (latestAuditReports.size > 500 && !latestAuditReports.has(reportId)) {
+        const oldestKey = latestAuditReports.keys().next().value;
+        if (oldestKey && oldestKey !== 'latest') latestAuditReports.delete(oldestKey);
+      }
+      latestAuditReports.set(reportId, sanitizedReport);
+      latestAuditReports.set('latest', sanitizedReport);
+      broadcastEvent('audit', { profileId: reportId, summary: safeSummary });
       return sendJson(res, 200, { ok: true });
     }
     if (method === 'GET' && pathname === '/api/audit-report') {
@@ -1817,21 +2066,40 @@ const server = http.createServer(async (req, res) => {
     }
     if (method === 'PUT' && pathname === '/api/settings') {
       const body = await readRequestBody(req);
-      const cur = await getSettings();
-      let nextRefreshSec = cur.proxyLatencyRefreshSec ?? 600;
-      if (body.proxyLatencyRefreshSec !== undefined) {
-        const parsedSec = Number(body.proxyLatencyRefreshSec);
-        if (Number.isFinite(parsedSec)) {
-          nextRefreshSec = parsedSec <= 0 ? 0 : Math.min(3600, Math.max(10, Math.round(parsedSec)));
+      if (typeof body.binaryPath === 'string' && body.binaryPath.trim()) {
+        const candidates = await expandBinaryCandidates(body.binaryPath.trim());
+        const hasAllowed = candidates.some((c) => isAllowedBrowserBinaryPath(c));
+        if (!hasAllowed) {
+          return sendJson(res, 400, {
+            error: '无效的浏览器路径：仅允许指向 chrome.exe / Chromium / msedge.exe 或包含浏览器的目录',
+          });
         }
       }
-      const next = {
-        binaryPath: typeof body.binaryPath === 'string' ? body.binaryPath.trim() : cur.binaryPath,
-        defaultStartupUrl: typeof body.defaultStartupUrl === 'string' ? body.defaultStartupUrl.trim() : cur.defaultStartupUrl,
-        baseCdpPort: body.baseCdpPort ? Number(body.baseCdpPort) : cur.baseCdpPort,
-        proxyLatencyRefreshSec: nextRefreshSec,
-      };
-      await writeJsonFile(SETTINGS_FILE, next);
+      if (typeof body.defaultStartupUrl === 'string' && body.defaultStartupUrl.trim() &&
+          !sanitizeStartupUrl(body.defaultStartupUrl)) {
+        return sendJson(res, 400, { error: '默认启动页仅允许 http://、https:// 或 about:blank' });
+      }
+      await withFileLock(SETTINGS_FILE, async () => {
+        const cur = await getSettings();
+        let nextRefreshSec = cur.proxyLatencyRefreshSec ?? 600;
+        if (body.proxyLatencyRefreshSec !== undefined) {
+          const parsedSec = Number(body.proxyLatencyRefreshSec);
+          if (Number.isFinite(parsedSec)) {
+            nextRefreshSec = parsedSec <= 0 ? 0 : Math.min(3600, Math.max(10, Math.round(parsedSec)));
+          }
+        }
+        const next = {
+          binaryPath: typeof body.binaryPath === 'string' ? body.binaryPath.trim() : cur.binaryPath,
+          defaultStartupUrl: typeof body.defaultStartupUrl === 'string'
+            ? sanitizeStartupUrl(body.defaultStartupUrl)
+            : cur.defaultStartupUrl,
+          baseCdpPort: body.baseCdpPort !== undefined
+            ? clampInt(body.baseCdpPort, 1024, 65000, cur.baseCdpPort)
+            : cur.baseCdpPort,
+          proxyLatencyRefreshSec: nextRefreshSec,
+        };
+        await writeJsonFile(SETTINGS_FILE, next);
+      });
       return sendJson(res, 200, await getSystemInfo());
     }
 
@@ -1866,9 +2134,7 @@ const server = http.createServer(async (req, res) => {
       const profiles = await getProfiles();
       const payload = profiles.map((p) => ({
         ...p,
-        proxyServer: redact && p.proxyServer
-          ? p.proxyServer.replace(/\/\/[^:@/]+:[^@/]+@/, '//***:***@')
-          : p.proxyServer,
+        proxyServer: redact && p.proxyServer ? redactProxyUrl(p.proxyServer) : p.proxyServer,
       }));
       return sendJson(res, 200, { version: 1, exportedAt: new Date().toISOString(), profiles: payload });
     }
@@ -1876,25 +2142,32 @@ const server = http.createServer(async (req, res) => {
       const body = await readRequestBody(req);
       const incoming = Array.isArray(body) ? body : Array.isArray(body.profiles) ? body.profiles : [];
       if (!incoming.length) return sendJson(res, 400, { error: '未检测到可导入的环境列表' });
-      const profiles = await getProfiles();
-      const existingIds = new Set(profiles.map((p) => p.id));
-      let added = 0;
-      for (const raw of incoming) {
-        const candidateId = raw.id && !existingIds.has(raw.id) ? raw.id : undefined;
-        const clean = sanitizeProfile({ ...raw, id: candidateId });
-        existingIds.add(clean.id);
-        profiles.unshift(clean);
-        added++;
-      }
-      await writeJsonFile(PROFILES_FILE, profiles);
-      return sendJson(res, 201, { ok: true, added, total: profiles.length });
+      const result = await withFileLock(PROFILES_FILE, async () => {
+        const profiles = await getProfiles();
+        const existingIds = new Set(profiles.map((p) => p.id));
+        let added = 0;
+        for (const raw of incoming) {
+          // Strip customArgs on import as defense-in-depth against untrusted JSON flag injection
+          let clean = sanitizeProfile({ ...raw, customArgs: '' });
+          if (existingIds.has(clean.id)) {
+            clean = { ...clean, id: `prof-${crypto.randomBytes(4).toString('hex')}` };
+          }
+          existingIds.add(clean.id);
+          profiles.unshift(clean);
+          added++;
+        }
+        await writeJsonFile(PROFILES_FILE, profiles);
+        return { added, total: profiles.length };
+      });
+      return sendJson(res, 201, { ok: true, ...result });
     }
     if (method === 'GET' && pathname === '/api/profiles/collisions') {
       const profiles = await getProfiles();
       const seedGroups = new Map();
       const canvasGroups = new Map();
+      let auditedCanvasCount = 0;
       for (const p of profiles) {
-        const seed = String(p.fingerprint || '').trim();
+        const seed = canonicalizeSeed(p.fingerprint);
         if (seed) {
           if (!seedGroups.has(seed)) seedGroups.set(seed, []);
           seedGroups.get(seed).push({ id: p.id, name: p.name });
@@ -1903,6 +2176,7 @@ const server = http.createServer(async (req, res) => {
         const canvasChk = rep?.checks?.find((c) => c.id === 'H4-canvas-consistency');
         const m = canvasChk?.detail?.match(/canvasHash=([0-9a-f]+)/i);
         if (m) {
+          auditedCanvasCount++;
           if (!canvasGroups.has(m[1])) canvasGroups.set(m[1], []);
           canvasGroups.get(m[1]).push({ id: p.id, name: p.name });
         }
@@ -1918,6 +2192,7 @@ const server = http.createServer(async (req, res) => {
         duplicateSeeds,
         duplicateCanvas,
         checkedProfiles: profiles.length,
+        auditedCanvasCount,
       });
     }
     if (method === 'POST' && pathname === '/api/profiles/batch') {
@@ -1951,26 +2226,41 @@ const server = http.createServer(async (req, res) => {
         }
       } else if (action === 'group') {
         const group = String(body.group || '默认分组').trim().slice(0, 40) || '默认分组';
-        for (const p of profiles) {
-          if (idSet.has(p.id)) {
-            p.group = group;
-            p.updatedAt = new Date().toISOString();
-            count++;
+        count = await withFileLock(PROFILES_FILE, async () => {
+          const curProfiles = await getProfiles();
+          let updatedCount = 0;
+          for (const p of curProfiles) {
+            if (idSet.has(p.id)) {
+              p.group = group;
+              p.updatedAt = new Date().toISOString();
+              updatedCount++;
+            }
           }
-        }
-        await writeJsonFile(PROFILES_FILE, profiles);
+          await writeJsonFile(PROFILES_FILE, curProfiles);
+          return updatedCount;
+        });
       } else if (action === 'delete') {
-        const kept = [];
-        for (const p of profiles) {
-          if (idSet.has(p.id)) {
-            if (runningInstances.has(p.id)) await stopProfile(p.id);
-            await removeDirSafe(path.join(USER_DATA_ROOT, p.id)).catch(() => {});
-            count++;
-          } else {
-            kept.push(p);
+        const deletedIds = [];
+        await withFileLock(PROFILES_FILE, async () => {
+          const curProfiles = await getProfiles();
+          const kept = [];
+          for (const p of curProfiles) {
+            if (idSet.has(p.id)) {
+              if (runningInstances.has(p.id)) await stopProfile(p.id, { waitForExitMs: 3500 });
+              latestAuditReports.delete(p.id);
+              deletedIds.push(p.id);
+              count++;
+            } else {
+              kept.push(p);
+            }
           }
+          await writeJsonFile(PROFILES_FILE, kept);
+        });
+        for (const delId of deletedIds) {
+          try {
+            await removeDirSafe(resolveProfileDataDir(delId));
+          } catch {}
         }
-        await writeJsonFile(PROFILES_FILE, kept);
       } else {
         return sendJson(res, 400, { error: `不支持的批量操作：${action}` });
       }
@@ -2025,17 +2315,29 @@ const server = http.createServer(async (req, res) => {
     // Create profile
     if (method === 'POST' && pathname === '/api/profiles') {
       const body = await readRequestBody(req);
-      const profiles = await getProfiles();
-      const created = sanitizeProfile(body);
-      profiles.unshift(created);
-      await writeJsonFile(PROFILES_FILE, profiles);
+      const created = await withFileLock(PROFILES_FILE, async () => {
+        const profiles = await getProfiles();
+        const existingIds = new Set(profiles.map((p) => p.id));
+        let clean = sanitizeProfile(body);
+        if (existingIds.has(clean.id)) {
+          clean = { ...clean, id: `prof-${crypto.randomBytes(4).toString('hex')}` };
+        }
+        profiles.unshift(clean);
+        await writeJsonFile(PROFILES_FILE, profiles);
+        return clean;
+      });
       return sendJson(res, 201, created);
     }
 
     // Profile-specific routes
     const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)(?:\/([^/]+))?$/);
     if (profileMatch) {
-      const id = decodeURIComponent(profileMatch[1]);
+      let id = '';
+      try {
+        id = decodeURIComponent(profileMatch[1]);
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid profile ID encoding' });
+      }
       const action = profileMatch[2] || '';
       const profiles = await getProfiles();
       const idx = profiles.findIndex((p) => p.id === id);
@@ -2050,12 +2352,14 @@ const server = http.createServer(async (req, res) => {
         const proxyKey = String(profile.proxyServer || '').trim();
         return sendJson(res, 200, {
           ...profile,
+          proxyServer: redactProxyUrl(profile.proxyServer),
           slotNumber,
           windowLabel: buildWindowLabel(profile, slotNumber),
           proxyHash: hashProxyKey(proxyKey),
           proxyLatency: getCachedProxyLatency(proxyKey),
           proxyChecking: proxyKey ? proxyLatencyInFlight.has(proxyKey) : false,
           latestAudit: audit ? { summary: audit.summary, receivedAt: audit.receivedAt } : null,
+          hostPlatform: HOST_FP_PLATFORM,
           runtime: inst
             ? {
                 running: true,
@@ -2070,39 +2374,62 @@ const server = http.createServer(async (req, res) => {
 
       if (!action && method === 'PUT') {
         const body = await readRequestBody(req);
-        const updated = sanitizeProfile(body, profile);
-        profiles[idx] = updated;
-        await writeJsonFile(PROFILES_FILE, profiles);
+        const updated = await withFileLock(PROFILES_FILE, async () => {
+          const curProfiles = await getProfiles();
+          const curIdx = curProfiles.findIndex((p) => p.id === id);
+          if (curIdx === -1) return null;
+          const next = sanitizeProfile(body, curProfiles[curIdx]);
+          curProfiles[curIdx] = next;
+          await writeJsonFile(PROFILES_FILE, curProfiles);
+          return next;
+        });
+        if (!updated) return sendJson(res, 404, { error: 'Profile not found' });
         return sendJson(res, 200, updated);
       }
 
       if (!action && method === 'DELETE') {
-        if (runningInstances.has(id)) await stopProfile(id);
-        profiles.splice(idx, 1);
-        await writeJsonFile(PROFILES_FILE, profiles);
+        if (runningInstances.has(id)) await stopProfile(id, { waitForExitMs: 3500 });
+        await withFileLock(PROFILES_FILE, async () => {
+          const curProfiles = await getProfiles();
+          const curIdx = curProfiles.findIndex((p) => p.id === id);
+          if (curIdx !== -1) {
+            curProfiles.splice(curIdx, 1);
+            await writeJsonFile(PROFILES_FILE, curProfiles);
+          }
+        });
+        latestAuditReports.delete(id);
         if (urlObj.searchParams.get('wipeData') === '1') {
-          await removeDirSafe(path.join(USER_DATA_ROOT, id));
+          await removeDirSafe(resolveProfileDataDir(id));
         }
         return sendJson(res, 200, { ok: true });
       }
 
       if (action === 'clone' && method === 'POST') {
-        const nextColor = PROFILE_PALETTE[profiles.length % PROFILE_PALETTE.length];
-        const cloned = sanitizeProfile({
-          ...profile,
-          id: undefined,
-          name: `${profile.name} (副本)`,
-          color: nextColor === profile.color ? PROFILE_PALETTE[(profiles.length + 1) % PROFILE_PALETTE.length] : nextColor,
-          fingerprint: String(Math.floor(100000000 + Math.random() * 4000000000)),
+        const cloned = await withFileLock(PROFILES_FILE, async () => {
+          const curProfiles = await getProfiles();
+          const baseProf = curProfiles.find((p) => p.id === id) || profile;
+          const nextColor = PROFILE_PALETTE[curProfiles.length % PROFILE_PALETTE.length];
+          const next = sanitizeProfile({
+            ...baseProf,
+            id: undefined,
+            name: `${baseProf.name} (副本)`,
+            color: nextColor === baseProf.color ? PROFILE_PALETTE[(curProfiles.length + 1) % PROFILE_PALETTE.length] : nextColor,
+            fingerprint: generateSecureSeed(),
+          });
+          curProfiles.unshift(next);
+          await writeJsonFile(PROFILES_FILE, curProfiles);
+          return next;
         });
-        profiles.unshift(cloned);
-        await writeJsonFile(PROFILES_FILE, profiles);
         return sendJson(res, 201, cloned);
       }
 
       if (action === 'launch' && method === 'POST') {
         const body = await readRequestBody(req);
-        const inst = await launchProfile(profile, body.startupUrl || '', slotNumber);
+        const launchUrl = body.startupUrl ? sanitizeStartupUrl(body.startupUrl) : '';
+        if (body.startupUrl && !launchUrl) {
+          return sendJson(res, 400, { error: '启动地址仅允许 http://、https:// 或 about:blank' });
+        }
+        const inst = await launchProfile(profile, launchUrl, slotNumber);
         return sendJson(res, 200, {
           ok: true,
           pid: inst.pid,
@@ -2175,7 +2502,7 @@ const server = http.createServer(async (req, res) => {
         if (runningInstances.has(id)) {
           return sendJson(res, 409, { error: '请先停止运行中的浏览器实例再清理目录' });
         }
-        await removeDirSafe(path.join(USER_DATA_ROOT, id));
+        await removeDirSafe(resolveProfileDataDir(id));
         return sendJson(res, 200, { ok: true });
       }
 
@@ -2183,14 +2510,12 @@ const server = http.createServer(async (req, res) => {
         const settings = await getSettings();
         const binary = await detectBinary(settings.binaryPath);
         const args = buildLaunchArgs(profile, settings.baseCdpPort || 19222, '', slotNumber);
+        // Single-quoted literal escaping prevents PowerShell $(...)/$env and POSIX $(...)/`...` expansion
+        const psQuote = (a) => (/^[a-zA-Z0-9_./:=,\\-]+$/.test(a) ? a : `'${a.replace(/'/g, "''")}'`);
+        const shQuote = (a) => (/^[a-zA-Z0-9_./:=,-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
         const escaped = IS_WIN
-          ? [
-              `& "${binary.path.replace(/"/g, '`"')}"`,
-              ...args.map((a) => (/^[a-zA-Z0-9_./:=,\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '`"')}"`)),
-            ].join(' `\n  ')
-          : [binary.path, ...args]
-              .map((a) => (/^[a-zA-Z0-9_./:=,-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`))
-              .join(' \\\n  ');
+          ? [`& '${binary.path.replace(/'/g, "''")}'`, ...args.map(psQuote)].join(' `\n  ')
+          : [binary.path, ...args].map(shQuote).join(' \\\n  ');
         return sendJson(res, 200, { command: escaped, args });
       }
     }
@@ -2208,8 +2533,9 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: 'Not Found' });
   } catch (err) {
-    console.error('[API Error]', err);
-    sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+    const safeMsg = redactProxyUrl(err?.message || 'Internal Server Error');
+    console.error('[API Error]', safeMsg);
+    sendJson(res, 500, { error: safeMsg });
   }
 });
 
@@ -2218,13 +2544,23 @@ await reattachRunningInstances();
 
 // Periodic liveness check for reattached processes so closed windows update UI promptly
 setInterval(() => {
-  for (const [profileId, inst] of runningInstances) {
-    if (inst.reattached && !isPidAlive(inst.pid)) {
-      runningInstances.delete(profileId);
-      broadcastEvent('status', { profileId, running: false });
+  pruneDeadReattachedInstances();
+}, 5000).unref();
+
+// Periodic SSE heartbeat to keep connections fresh and prune broken sockets
+setInterval(() => {
+  for (const res of [...sseClients]) {
+    if (res.writableEnded || res.destroyed) {
+      sseClients.delete(res);
+      continue;
+    }
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      sseClients.delete(res);
     }
   }
-}, 5000).unref();
+}, 25000).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(`Fingerprint Chromium Studio WebUI listening on http://${HOST}:${PORT}`);
@@ -2235,11 +2571,17 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  // Keep detached user browser windows running across WebUI restarts; only close local auth relays & HTTP server
+  // Keep detached user browser windows running across WebUI restarts; only close local auth relays, SSE & HTTP server
   for (const [, inst] of runningInstances) {
     try { inst.relay?.close(); } catch {}
   }
+  for (const res of [...sseClients]) {
+    try { res.end(); } catch {}
+  }
+  sseClients.clear();
+  try { server.closeAllConnections?.(); } catch {}
   server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

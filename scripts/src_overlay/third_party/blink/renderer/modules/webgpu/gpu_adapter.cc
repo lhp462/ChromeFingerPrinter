@@ -144,14 +144,28 @@ GPUAdapter::GPUAdapter(
   {
     const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
     if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kWebGpu) &&
-        !cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kGpu) &&
-        cfg.platform() == "macos" && cfg.host_platform() != "macos") {
-      // Prevent Windows/Linux D3D12/Vulkan host metadata and subgroup bounds
-      // from leaking when spoofing Apple Silicon Metal.
-      d3d_shader_model_ = 0;
-      vk_driver_version_ = 0;
-      subgroup_min_size_ = 4;
-      subgroup_max_size_ = 32;
+        !cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kGpu)) {
+      if (cfg.platform() == "macos" && cfg.host_platform() != "macos") {
+        // Prevent Windows/Linux D3D12/Vulkan host metadata and subgroup bounds
+        // from leaking when spoofing Apple Silicon Metal.
+        d3d_shader_model_ = 0;
+        vk_driver_version_ = 0;
+        subgroup_min_size_ = 4;
+        subgroup_max_size_ = 32;
+      } else if (cfg.platform() != "macos" && cfg.host_platform() == "macos") {
+        // Prevent Apple Silicon subgroupMinSize=4 from leaking when spoofing
+        // Windows/Linux desktop GPUs on macOS.
+        if (vendor_ == "nvidia") {
+          subgroup_min_size_ = 32;
+          subgroup_max_size_ = 32;
+        } else if (vendor_ == "amd") {
+          subgroup_min_size_ = 32;
+          subgroup_max_size_ = 64;
+        } else {
+          subgroup_min_size_ = 8;
+          subgroup_max_size_ = 32;
+        }
+      }
     }
   }
 
@@ -321,6 +335,29 @@ ScriptPromise<GPUDevice> GPUAdapter::requestDevice(
     if (!GPUSupportedLimits::Populate(&required_limits,
                                       descriptor->requiredLimits(), resolver)) {
       return promise;
+    }
+    // Enforce spoofed adapter limit caps so requestDevice() cannot probe past
+    // clamped cross-OS limits (e.g., maxColorAttachmentBytesPerSample on macOS
+    // spoofing Windows/Linux).
+    const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+    if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kWebGpu) &&
+        !cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kGpu) &&
+        cfg.platform() != "macos" && limits_) {
+      if ((required_limits.maxColorAttachmentBytesPerSample !=
+               wgpu::kLimitU32Undefined &&
+           required_limits.maxColorAttachmentBytesPerSample >
+               limits_->maxColorAttachmentBytesPerSample()) ||
+          (required_limits.maxBufferSize != wgpu::kLimitU64Undefined &&
+           required_limits.maxBufferSize > limits_->maxBufferSize()) ||
+          (required_limits.maxStorageBufferBindingSize !=
+               wgpu::kLimitU64Undefined &&
+           required_limits.maxStorageBufferBindingSize >
+               limits_->maxStorageBufferBindingSize())) {
+        resolver->RejectWithDOMException(
+            DOMExceptionCode::kOperationError,
+            "Required limit exceeds adapter supported limit.");
+        return promise;
+      }
     }
   }
 

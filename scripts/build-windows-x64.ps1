@@ -9,10 +9,11 @@
   .\scripts\build-windows-x64.ps1 -Phase overlay
   .\scripts\build-windows-x64.ps1 -Phase gn
   .\scripts\build-windows-x64.ps1 -Phase compile -Jobs 12
+  .\scripts\build-windows-x64.ps1 -Phase package
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('prepare', 'overlay', 'gn', 'compile', 'all')]
+  [ValidateSet('prepare', 'overlay', 'gn', 'compile', 'package', 'all')]
   [string]$Phase = 'all',
 
   [ValidateSet('x64', 'arm64')]
@@ -80,14 +81,20 @@ function Find-Python {
     $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
     if ($cmd) {
       try {
-        $resolved = (& $cmd.Source -c "import sys; print(sys.executable)" 2>$null).Trim()
+        $probe = @'
+import sys
+if sys.version_info.major >= 3:
+    print(sys.executable)
+'@
+        $raw = $probe | & $cmd.Source - 2>$null
+        $resolved = if ($raw) { ([string]($raw | Select-Object -First 1)).Trim() } else { '' }
         if ($resolved -and (Test-Path $resolved)) {
           return $resolved
         }
       } catch {}
     }
   }
-  throw "Python 3 not found in PATH. Install Python 3 and ensure 'python' is available."
+  throw "Python 3 not found in PATH. Install Python 3.11+ and ensure 'python' is available."
 }
 
 function Find-VisualStudio {
@@ -95,7 +102,12 @@ function Find-VisualStudio {
   if (-not (Test-Path $vswhere)) {
     throw "vswhere.exe not found at $vswhere. Install Visual Studio 2022 Build Tools (Desktop C++ + Windows 11 SDK + ATL)."
   }
-  $vsPath = (& $vswhere -products * -prerelease -latest -property installationPath).Trim()
+  $raw = & $vswhere -products * -prerelease -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+  $vsPath = if ($raw) { ([string]($raw | Select-Object -First 1)).Trim() } else { '' }
+  if (-not $vsPath) {
+    $rawFallback = & $vswhere -products * -prerelease -latest -property installationPath 2>$null
+    $vsPath = if ($rawFallback) { ([string]($rawFallback | Select-Object -First 1)).Trim() } else { '' }
+  }
   if (-not $vsPath -or -not (Test-Path (Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'))) {
     throw "Visual Studio 2022 VC++ tools (vcvars64.bat) not found under: $vsPath"
   }
@@ -138,6 +150,7 @@ function Invoke-InVsEnv {
   $tmpBat = Join-Path $WinBuildDir '_vs_step.cmd'
   $batContent = @"
 @echo off
+chcp 65001 >nul
 call "$vcvars" >nul
 if errorlevel 1 exit /b 1
 set DEPOT_TOOLS_WIN_TOOLCHAIN=0
@@ -152,7 +165,7 @@ exit /b %errorlevel%
   [System.IO.File]::WriteAllText($tmpBat, $batContent, $Utf8NoBom)
 
   if ($TeeToBuildLog) {
-    $pyRunner = @"
+    $pyRunner = @'
 import subprocess, sys
 with open(sys.argv[1], 'a', encoding='utf-8', buffering=1) as log:
     p = subprocess.Popen(['cmd.exe', '/c', sys.argv[2]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
@@ -161,8 +174,8 @@ with open(sys.argv[1], 'a', encoding='utf-8', buffering=1) as log:
         sys.stdout.flush()
         log.write(line)
     sys.exit(p.wait())
-"@
-    & $pyExe -u -c $pyRunner $BuildLog $tmpBat
+'@
+    $pyRunner | & $pyExe -u - $BuildLog $tmpBat
   } else {
     & cmd.exe /c $tmpBat
   }
@@ -170,6 +183,18 @@ with open(sys.argv[1], 'a', encoding='utf-8', buffering=1) as log:
   Remove-Item -Path $tmpBat -Force -ErrorAction SilentlyContinue
   if ($rc -ne 0) {
     throw "VS build step failed with exit code $rc"
+  }
+}
+
+function Invoke-PythonStdin {
+  param(
+    [string]$PythonExe,
+    [string]$Code,
+    [string[]]$ScriptArgs = @()
+  )
+  $Code | & $PythonExe - @ScriptArgs
+  if ($LASTEXITCODE -ne 0) {
+    throw "Python helper failed with exit code $LASTEXITCODE"
   }
 }
 
@@ -185,8 +210,8 @@ function Ensure-RustToolchain {
     return
   }
   Write-BuildLog "Merging unpacked rust-toolchain-{x64,x86,arm} into third_party\rust-toolchain..."
-  $mergeCode = @"
-import os, pathlib, shutil, subprocess, sys
+  $mergeCode = @'
+import pathlib, shutil, subprocess, sys
 src = pathlib.Path(sys.argv[1])
 dst = src / 'third_party' / 'rust-toolchain'
 sources = [
@@ -211,8 +236,8 @@ for rust_src in sources:
 rustc = sources[0] / 'rustc' / 'bin' / 'rustc.exe'
 with open(dst / 'INSTALLED_VERSION', 'w', encoding='utf-8') as f:
     subprocess.run([str(rustc), '--version'], stdout=f, check=True)
-"@
-  Invoke-Checked $PythonExe @('-c', $mergeCode, $SrcDir)
+'@
+  Invoke-PythonStdin -PythonExe $PythonExe -Code $mergeCode -ScriptArgs @($SrcDir)
 }
 
 function Ensure-V8TestTorque {
@@ -223,7 +248,7 @@ function Ensure-V8TestTorque {
   }
   # Chromium -lite tarballs strip v8/test/torque/, yet v8/BUILD.gn references test-torque.tq unconditionally.
   Write-BuildLog "Restoring v8/test/torque/test-torque.tq omitted by Chromium -lite tarball..."
-  $fetchCode = @"
+  $fetchCode = @'
 import base64, pathlib, re, sys, urllib.request
 src = pathlib.Path(sys.argv[1])
 deps = (src / 'DEPS').read_text(encoding='utf-8', errors='ignore')
@@ -245,8 +270,8 @@ for url, is_b64 in [
     except Exception as e:
         print('Fetch attempt failed:', e)
 raise SystemExit('Failed to fetch v8/test/torque/test-torque.tq')
-"@
-  Invoke-Checked $PythonExe @('-c', $fetchCode, $SrcDir)
+'@
+  Invoke-PythonStdin -PythonExe $PythonExe -Code $fetchCode -ScriptArgs @($SrcDir)
 }
 
 function Run-Prepare {
@@ -262,7 +287,13 @@ function Run-Prepare {
   $outDir = Join-Path $SrcDir 'out\Default'
   New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
-  Invoke-Checked $python @((Join-Path $MainRepo 'utils\prune_binaries.py'), $SrcDir, (Join-Path $MainRepo 'pruning.list'))
+  # Preserve Windows toolchain binaries if downloads.ini was already unpacked into $SrcDir
+  Invoke-Checked $python @(
+    (Join-Path $MainRepo 'utils\prune_binaries.py'),
+    '--keep-contingent-paths',
+    $SrcDir,
+    (Join-Path $MainRepo 'pruning.list')
+  )
 
   $patchExe = Join-Path $SrcDir 'third_party\git\usr\bin\patch.exe'
   $patchArgs = @((Join-Path $MainRepo 'utils\patches.py'), 'apply')
@@ -319,25 +350,34 @@ devtools_skip_typecheck = false
 }
 
 function Run-Overlay {
-  Write-BuildLog "=== Phase 1.5: Apply C++ fingerprint kernel overlay from $OverlayDir ==="
+  Write-BuildLog "=== Phase 1.5: Apply changed C++ fingerprint kernel overlay from $OverlayDir ==="
   if (-not (Test-Path $SrcDir)) {
     throw "Chromium source directory not found at $SrcDir"
   }
 
-  $files = Get-ChildItem -Path $OverlayDir -Recurse -File
-  foreach ($file in $files) {
-    $rel = $file.FullName.Substring($OverlayDir.Length).TrimStart('\', '/')
-    $dest = Join-Path $SrcDir $rel
-    $destParent = Split-Path -Parent $dest
-    if (-not (Test-Path $destParent)) {
-      New-Item -ItemType Directory -Path $destParent -Force | Out-Null
-    }
-    Copy-Item -Path $file.FullName -Destination $dest -Force
-  }
-  Write-BuildLog "Applied $($files.Count) overlay files into $SrcDir"
-
   $python = Find-Python
-  $patchArgs = @($PatchHelper, $SrcDir)
+  $syncCode = @'
+import filecmp, shutil, sys
+from pathlib import Path
+overlay = Path(sys.argv[1])
+src = Path(sys.argv[2])
+copied = 0
+total = 0
+for f in sorted(overlay.rglob('*')):
+    if not f.is_file():
+        continue
+    total += 1
+    rel = f.relative_to(overlay)
+    dst = src / rel
+    if not dst.exists() or not filecmp.cmp(f, dst, shallow=False):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, dst)
+        copied += 1
+print(f'Applied {copied} changed overlay file(s) out of {total} into {src} (unchanged files preserved)')
+'@
+  Invoke-PythonStdin -PythonExe $python -Code $syncCode -ScriptArgs @($OverlayDir, $SrcDir)
+
+  $patchArgs = @($PatchHelper, '--platform', 'windows', $SrcDir)
   if ($DryRunPatches) {
     $patchArgs += '--dry-run'
   }
@@ -396,15 +436,93 @@ function Run-Compile {
   Write-BuildLog "Build complete: $chromeExe"
 }
 
+function Run-Package {
+  Write-BuildLog "=== Phase 4: Package portable Windows ($TargetCpu) ZIP + SHA-256 ==="
+  $outDir = Join-Path $SrcDir 'out\Default'
+  $chromeExe = Join-Path $outDir 'chrome.exe'
+  if (-not (Test-Path $chromeExe)) {
+    throw "chrome.exe not found at $chromeExe. Run -Phase compile first."
+  }
+  $python = Find-Python
+  $distDir = Join-Path $StudioRoot 'dist'
+  $pkgCode = @'
+import hashlib, re, sys, zipfile
+from pathlib import Path
+
+main_repo = Path(sys.argv[1])
+src_dir = Path(sys.argv[2])
+dist_dir = Path(sys.argv[3])
+target_cpu = sys.argv[4]
+
+sys.path.insert(0, str(main_repo / 'utils'))
+import filescfg
+
+out_dir = src_dir / 'out' / 'Default'
+files_cfg = src_dir / 'chrome' / 'tools' / 'build' / 'win' / 'FILES.cfg'
+ver_file = src_dir / 'chrome' / 'VERSION'
+ver = '148.0.7778.215'
+if ver_file.is_file():
+    kv = dict(re.findall(r'^([A-Z]+)=(\d+)$', ver_file.read_text(encoding='utf-8'), re.M))
+    if all(k in kv for k in ('MAJOR', 'MINOR', 'BUILD', 'PATCH')):
+        ver = f"{kv['MAJOR']}.{kv['MINOR']}.{kv['BUILD']}.{kv['PATCH']}"
+
+cpu_arch = 'arm' if target_cpu == 'arm64' else '64bit'
+excluded = {
+    Path('mini_installer.exe'),
+    Path('mini_installer_exe_version.rc'),
+    Path('setup.exe'),
+    Path('chrome.packed.7z'),
+}
+entries = []
+seen = set()
+for rel in filescfg.filescfg_generator(files_cfg, out_dir, cpu_arch, excluded):
+    rel_p = Path(rel)
+    p = rel_p if rel_p.is_absolute() else (out_dir / rel_p)
+    if not p.is_file() or p.suffix.lower() in ('.pdb', '.lib', '.exp'):
+        continue
+    rel_clean = p.relative_to(out_dir)
+    key = str(rel_clean).lower()
+    if key in seen:
+        continue
+    seen.add(key)
+    entries.append((p, Path(f'chrome-win{64 if target_cpu == "x64" else "-" + target_cpu}') / rel_clean))
+
+if len(entries) < 30:
+    raise SystemExit(f'Unexpectedly few files matched by FILES.cfg: {len(entries)}')
+
+dist_dir.mkdir(parents=True, exist_ok=True)
+zip_name = f'ChromeFingerPrinter-{ver}-win{"64" if target_cpu == "x64" else target_cpu}.zip'
+zip_path = dist_dir / zip_name
+if zip_path.exists():
+    zip_path.unlink()
+
+with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for src_file, arc_rel in sorted(entries, key=lambda x: x[1].as_posix()):
+        zf.write(src_file, arcname=arc_rel.as_posix())
+
+h = hashlib.sha256()
+with zip_path.open('rb') as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b''):
+        h.update(chunk)
+sha256 = h.hexdigest()
+(dist_dir / f'{zip_name}.sha256').write_text(f'{sha256}  {zip_name}\n', encoding='utf-8')
+print(f'Packaged: {zip_path} ({zip_path.stat().st_size / (1024 * 1024):.2f} MB, {len(entries)} files)')
+print(f'SHA-256:  {sha256}')
+'@
+  Invoke-PythonStdin -PythonExe $python -Code $pkgCode -ScriptArgs @($MainRepo, $SrcDir, $distDir, $TargetCpu)
+}
+
 switch ($Phase) {
   'prepare' { Run-Prepare }
   'overlay' { Run-Overlay }
   'gn'      { Run-Gn }
   'compile' { Run-Compile }
+  'package' { Run-Package }
   'all' {
     Run-Prepare
     Run-Overlay
     Run-Gn
     Run-Compile
+    Run-Package
   }
 }

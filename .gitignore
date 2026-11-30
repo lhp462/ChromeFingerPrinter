@@ -4,15 +4,25 @@ windows-build/
 linux-build/
 chrome-win64/
 chrome-macos-arm64/
+chrome-linux64/
+ChromeFingerPrinter-*/
 Chromium.app/
 dist/
+*.zip
+*.sha256
 
 # Runtime WebUI data (contains local profiles, proxy credentials, settings, and Chromium user-data dirs)
 webui/data/
 
 # OS & editor artifacts
 .DS_Store
+._*
 Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.env
+.env.*
 *.swp
 *.swo
 *~

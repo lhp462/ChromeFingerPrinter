@@ -3691,6 +3691,19 @@ bool WebGLRenderingContextBase::ExtensionSupportedAndAllowed(
         }
       }
     }
+    // When spoofing Linux Mesa GPUs on Windows/macOS, hide NVIDIA/D3D11-only
+    // extensions not exposed by standard Linux Mesa OpenGL drivers.
+    if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kGpu) &&
+        cfg.platform() == "linux" && cfg.host_platform() != "linux") {
+      const char* ext_name = tracker->ExtensionName();
+      if (ext_name) {
+        std::string_view sv(ext_name);
+        if (sv == "NV_shader_noperspective_interpolation" ||
+            sv == "OVR_multiview2") {
+          return false;
+        }
+      }
+    }
   }
   return true;
 }

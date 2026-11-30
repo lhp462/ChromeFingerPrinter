@@ -269,10 +269,13 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
   // console/CDP serialization never triggers getter-based CDP traps.
   v8::Local<v8::Object> current = object;
   for (int depth = 0; depth < 8 && !current.IsEmpty(); ++depth) {
+    if (current->IsProxy()) {
+      return v8::MaybeLocal<v8::Value>();
+    }
     v8::Local<v8::Value> descriptor;
     if (!current->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor)) {
       tryCatch.Reset();
-      break;
+      return v8::MaybeLocal<v8::Value>();
     }
     if (descriptor->IsObject()) {
       v8::Local<v8::Object> descriptorObject = descriptor.As<v8::Object>();

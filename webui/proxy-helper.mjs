@@ -1,5 +1,6 @@
 import net from 'node:net';
 import http from 'node:http';
+import https from 'node:https';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -9,7 +10,98 @@ export function isIpLiteral(host) {
 }
 
 export function redactProxyUrl(raw) {
-  return String(raw || '').trim().replace(/\/\/[^:@/\s]+(?::[^@/\s]*)?@/, '//***@');
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  // Redact userinfo for schemed URLs, schemeless user:pass@host, passwords containing '@',
+  // and token-only auth (token@host), including inside error strings.
+  return str.replace(/((?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)|(?:^|[\s：]))([^/\s]+)@([^\s/]+)/g, '$1***@$3');
+}
+
+function safeDecodeComponent(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return str;
+  }
+}
+
+function parseAuthority(raw, defaultPort = 443) {
+  const text = String(raw || '').trim();
+  if (!text || /[\r\n\t\s]/.test(text)) {
+    throw new Error('Invalid proxy CONNECT authority');
+  }
+  let host = '';
+  let portStr = '';
+  if (text.startsWith('[')) {
+    const m = /^\[([^\]]+)\](?::(\d+))?$/.exec(text);
+    if (!m) throw new Error('Invalid IPv6 CONNECT authority');
+    host = m[1];
+    portStr = m[2] || '';
+  } else {
+    const idx = text.lastIndexOf(':');
+    if (idx !== -1 && text.indexOf(':') === idx) {
+      host = text.slice(0, idx);
+      portStr = text.slice(idx + 1);
+    } else {
+      host = text;
+    }
+  }
+  const port = portStr ? Number(portStr) : defaultPort;
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid CONNECT host or port');
+  }
+  return { host, port };
+}
+
+function encodeIpv6Bytes(ip) {
+  const clean = String(ip).split('%')[0];
+  let expanded = clean;
+  // Handle IPv4-mapped suffix like ::ffff:192.0.2.128
+  const lastColon = expanded.lastIndexOf(':');
+  if (lastColon !== -1 && expanded.slice(lastColon + 1).includes('.')) {
+    const v4 = expanded.slice(lastColon + 1).split('.').map(Number);
+    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      throw new Error('Invalid IPv4-mapped IPv6 address');
+    }
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    expanded = `${expanded.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = expanded.split('::');
+  if (halves.length > 2) throw new Error('Invalid IPv6 address');
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if ((halves.length === 1 && missing !== 0) || missing < 0) {
+    throw new Error('Invalid IPv6 group count');
+  }
+  const groups = [...left, ...Array(missing).fill('0'), ...right];
+  const out = Buffer.alloc(16);
+  for (let i = 0; i < 8; i++) {
+    const val = parseInt(groups[i], 16);
+    if (!Number.isInteger(val) || val < 0 || val > 0xffff) {
+      throw new Error('Invalid IPv6 hex group');
+    }
+    out.writeUInt16BE(val, i * 2);
+  }
+  return out;
+}
+
+function decodeChunkedBody(body) {
+  let out = '';
+  let pos = 0;
+  while (pos < body.length) {
+    const lineEnd = body.indexOf('\r\n', pos);
+    if (lineEnd === -1) break;
+    const sizeHex = body.slice(pos, lineEnd).split(';')[0].trim();
+    const size = parseInt(sizeHex, 16);
+    if (!Number.isFinite(size) || size < 0) return body;
+    pos = lineEnd + 2;
+    if (size === 0) break;
+    out += body.slice(pos, pos + size);
+    pos += size + 2;
+  }
+  return out;
 }
 
 export function hashProxyKey(raw) {
@@ -36,7 +128,7 @@ export function parseProxySpec(raw) {
   try {
     u = new URL(withScheme);
   } catch {
-    throw new Error(`代理地址格式无效：${trimmed}`);
+    throw new Error(`代理地址格式无效：${redactProxyUrl(trimmed)}`);
   }
   const rawScheme = u.protocol.replace(/:$/, '').toLowerCase();
   const scheme = rawScheme === 'socks5h' || rawScheme === 'socks' ? 'socks5' : rawScheme;
@@ -46,10 +138,10 @@ export function parseProxySpec(raw) {
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const port = Number(u.port || (scheme === 'socks5' ? 1080 : scheme === 'https' ? 443 : 8080));
   if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error(`代理主机或端口无效：${trimmed}`);
+    throw new Error(`代理主机或端口无效：${redactProxyUrl(trimmed)}`);
   }
-  const username = u.username ? decodeURIComponent(u.username) : '';
-  const password = u.password ? decodeURIComponent(u.password) : '';
+  const username = u.username ? safeDecodeComponent(u.username) : '';
+  const password = u.password ? safeDecodeComponent(u.password) : '';
   const hasAuth = Boolean(username || password);
   const hostFmt = host.includes(':') ? `[${host}]` : host;
   return {
@@ -73,6 +165,11 @@ class SocketReader {
     this.waiter = null;
 
     this._onData = (chunk) => {
+      if (this.buf.length + chunk.length > 65536) {
+        this.error = new Error('Proxy handshake buffer overflow');
+        this._tryReject(this.error);
+        return;
+      }
       this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
       this._tryResolve();
     };
@@ -158,6 +255,10 @@ class SocketReader {
   }
 
   detachRemainder() {
+    if (this.waiter) {
+      clearTimeout(this.waiter.timer);
+      this.waiter = null;
+    }
     this.socket.off('data', this._onData);
     this.socket.off('error', this._onError);
     this.socket.off('close', this._onClose);
@@ -199,7 +300,9 @@ export async function connectViaSocks5(spec, targetHost, targetPort, timeoutMs =
     const greetResp = await reader.readExact(2, timeoutMs);
     if (greetResp[0] !== 0x05) throw new Error('上游代理不是有效的 SOCKS5 服务');
     const chosen = greetResp[1];
-    if (chosen === 0xff) throw new Error('上游 SOCKS5 代理拒绝了认证方式');
+    if (chosen === 0xff || (chosen !== 0x00 && chosen !== 0x02)) {
+      throw new Error(`上游 SOCKS5 代理拒绝或返回不支持的认证方式 (0x${chosen.toString(16)})`);
+    }
 
     // 2. RFC 1929 Username/Password Auth
     if (chosen === 0x02) {
@@ -221,13 +324,22 @@ export async function connectViaSocks5(spec, targetHost, targetPort, timeoutMs =
       }
     }
 
-    // 3. CONNECT request (preserve hostname via ATYP=0x03 for remote DNS)
-    const ipVer = net.isIP(targetHost);
+    // 3. CONNECT request (preserve hostname via ATYP=0x03 for remote DNS; IPv6 via ATYP=0x04)
+    const cleanHost = String(targetHost || '').replace(/^\[|\]$/g, '');
+    if (!cleanHost || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+      throw new Error('SOCKS5 目标主机或端口无效');
+    }
+    const ipVer = net.isIP(cleanHost);
     let addrPart;
     if (ipVer === 4) {
-      addrPart = Buffer.from([0x01, ...targetHost.split('.').map(Number)]);
+      addrPart = Buffer.from([0x01, ...cleanHost.split('.').map(Number)]);
+    } else if (ipVer === 6) {
+      addrPart = Buffer.concat([Buffer.from([0x04]), encodeIpv6Bytes(cleanHost)]);
     } else {
-      const hostBuf = Buffer.from(targetHost, 'utf8');
+      const hostBuf = Buffer.from(cleanHost, 'utf8');
+      if (hostBuf.length > 255) {
+        throw new Error('SOCKS5 目标域名长度超过 255 字节');
+      }
       addrPart = Buffer.concat([Buffer.from([0x03, hostBuf.length]), hostBuf]);
     }
     const portBuf = Buffer.alloc(2);
@@ -244,6 +356,8 @@ export async function connectViaSocks5(spec, targetHost, targetPort, timeoutMs =
     else if (atyp === 0x03) {
       const lenBuf = await reader.readExact(1, timeoutMs);
       await reader.readExact(lenBuf[0] + 2, timeoutMs);
+    } else {
+      throw new Error(`上游 SOCKS5 返回未知地址类型 (atyp=0x${atyp.toString(16)})`);
     }
     const rem = reader.detachRemainder();
     sock._relayRemainder = rem;
@@ -259,9 +373,16 @@ export async function connectViaSocks5(spec, targetHost, targetPort, timeoutMs =
  * Establish a tunnelled TCP socket via upstream HTTP CONNECT proxy.
  */
 export async function connectViaHttpProxy(spec, targetHost, targetPort, timeoutMs = 8000) {
+  const cleanHost = String(targetHost || '').replace(/^\[|\]$/g, '');
+  if (!cleanHost || /[\r\n\t\s]/.test(cleanHost) || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+    throw new Error('HTTP 代理目标主机或端口无效');
+  }
+  const authority = `${cleanHost.includes(':') ? `[${cleanHost}]` : cleanHost}:${targetPort}`;
+  const tlsOpts = { host: spec.host, port: spec.port };
+  if (!isIpLiteral(spec.host)) tlsOpts.servername = spec.host;
   const sock = spec.scheme === 'https'
     ? await new Promise((resolve, reject) => {
-        const s = tls.connect({ host: spec.host, port: spec.port, servername: spec.host });
+        const s = tls.connect(tlsOpts);
         const t = setTimeout(() => { s.destroy(); reject(new Error('HTTPS proxy connect timeout')); }, timeoutMs);
         s.once('secureConnect', () => { clearTimeout(t); resolve(s); });
         s.once('error', (e) => { clearTimeout(t); reject(e); });
@@ -271,8 +392,8 @@ export async function connectViaHttpProxy(spec, targetHost, targetPort, timeoutM
   const reader = new SocketReader(sock);
   try {
     const headers = [
-      `CONNECT ${targetHost}:${targetPort} HTTP/1.1`,
-      `Host: ${targetHost}:${targetPort}`,
+      `CONNECT ${authority} HTTP/1.1`,
+      `Host: ${authority}`,
       'Proxy-Connection: Keep-Alive',
     ];
     if (spec.hasAuth) {
@@ -301,11 +422,26 @@ export async function connectViaHttpProxy(spec, targetHost, targetPort, timeoutM
  * that authenticates to an upstream authenticated SOCKS5 or HTTP proxy.
  */
 export async function createLocalAuthProxyRelay(spec) {
+  const activeSockets = new Set();
+  const trackSocket = (s) => {
+    if (!s) return;
+    activeSockets.add(s);
+    s.once('close', () => activeSockets.delete(s));
+  };
+  const destroyAllSockets = () => {
+    for (const s of [...activeSockets]) {
+      try { s.destroy(); } catch {}
+    }
+    activeSockets.clear();
+  };
+
   if (spec.scheme === 'socks5') {
     const srv = net.createServer(async (client) => {
-      client.on('error', () => {});
+      trackSocket(client);
       const reader = new SocketReader(client);
       let upstream = null;
+      client.on('error', () => { if (upstream) try { upstream.destroy(); } catch {} });
+      client.on('close', () => { if (upstream) try { upstream.destroy(); } catch {} });
       try {
         // 1. Local SOCKS5 greeting from Chromium
         const head = await reader.readExact(2, 10000);
@@ -347,7 +483,13 @@ export async function createLocalAuthProxyRelay(spec) {
         const clientRem = reader.detachRemainder();
 
         upstream = await connectViaSocks5(spec, targetHost, targetPort, 15000);
+        if (client.destroyed) {
+          upstream.destroy();
+          return;
+        }
+        trackSocket(upstream);
         upstream.on('error', () => client.destroy());
+        upstream.on('close', () => client.destroy());
         client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
         if (upstream._relayRemainder?.length) client.write(upstream._relayRemainder);
         if (clientRem.length) upstream.write(clientRem);
@@ -362,85 +504,159 @@ export async function createLocalAuthProxyRelay(spec) {
     });
 
     await new Promise((resolve, reject) => {
-      srv.once('error', reject);
-      srv.listen(0, '127.0.0.1', () => resolve());
+      const onErr = (err) => reject(err);
+      srv.once('error', onErr);
+      srv.listen(0, '127.0.0.1', () => {
+        srv.off('error', onErr);
+        srv.on('error', () => {});
+        resolve();
+      });
     });
     const port = srv.address().port;
     return {
       port,
       scheme: 'socks5',
       chromiumProxyUrl: `socks5://127.0.0.1:${port}`,
-      close: () => { try { srv.close(); } catch {} },
+      close: () => {
+        destroyAllSockets();
+        try { srv.closeAllConnections?.(); } catch {}
+        try { srv.close(); } catch {}
+      },
     };
   }
 
   // HTTP / HTTPS upstream proxy -> local HTTP relay injecting Proxy-Authorization
   const authHeader = `Basic ${Buffer.from(`${spec.username}:${spec.password}`).toString('base64')}`;
+  const isHttpsUpstream = spec.scheme === 'https';
+  const reqMod = isHttpsUpstream ? https : http;
   const srv = http.createServer((req, res) => {
     const headers = { ...req.headers, 'proxy-authorization': authHeader };
-    const upReq = http.request({
+    const reqOpts = {
       host: spec.host,
       port: spec.port,
       method: req.method,
       path: req.url,
       headers,
-    }, (upRes) => {
+    };
+    if (isHttpsUpstream && !isIpLiteral(spec.host)) {
+      reqOpts.servername = spec.host;
+    }
+    const upReq = reqMod.request(reqOpts, (upRes) => {
       res.writeHead(upRes.statusCode || 502, upRes.headers);
+      upRes.on('error', () => { try { res.destroy(); } catch {} });
       upRes.pipe(res);
     });
     upReq.on('error', () => {
       if (!res.headersSent) res.writeHead(502);
       res.end('Upstream proxy error');
     });
+    req.on('error', () => { try { upReq.destroy(); } catch {} });
+    req.on('aborted', () => { try { upReq.destroy(); } catch {} });
+    res.on('close', () => { if (!res.writableEnded) try { upReq.destroy(); } catch {} });
     req.pipe(upReq);
   });
 
   srv.on('connect', async (req, clientSocket, head) => {
-    clientSocket.on('error', () => {});
-    const [targetHost, rawPort] = String(req.url || '').split(':');
-    const targetPort = Number(rawPort || 443);
+    trackSocket(clientSocket);
+    let upstream = null;
+    clientSocket.on('error', () => { if (upstream) try { upstream.destroy(); } catch {} });
+    clientSocket.on('close', () => { if (upstream) try { upstream.destroy(); } catch {} });
     try {
-      const upstream = await connectViaHttpProxy(spec, targetHost, targetPort, 15000);
+      const { host: targetHost, port: targetPort } = parseAuthority(req.url, 443);
+      upstream = await connectViaHttpProxy(spec, targetHost, targetPort, 15000);
+      if (clientSocket.destroyed) {
+        upstream.destroy();
+        return;
+      }
+      trackSocket(upstream);
       upstream.on('error', () => clientSocket.destroy());
+      upstream.on('close', () => clientSocket.destroy());
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (upstream._relayRemainder?.length) clientSocket.write(upstream._relayRemainder);
       if (head && head.length) upstream.write(head);
       upstream.pipe(clientSocket);
       clientSocket.pipe(upstream);
     } catch {
       try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch {}
       clientSocket.destroy();
+      if (upstream) upstream.destroy();
     }
   });
 
   await new Promise((resolve, reject) => {
-    srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => resolve());
+    const onErr = (err) => reject(err);
+    srv.once('error', onErr);
+    srv.listen(0, '127.0.0.1', () => {
+      srv.off('error', onErr);
+      srv.on('error', () => {});
+      resolve();
+    });
   });
   const port = srv.address().port;
   return {
     port,
     scheme: 'http',
     chromiumProxyUrl: `http://127.0.0.1:${port}`,
-    close: () => { try { srv.close(); } catch {} },
+    close: () => {
+      destroyAllSockets();
+      try { srv.closeAllConnections?.(); } catch {}
+      try { srv.close(); } catch {}
+    },
   };
 }
 
 async function httpGetOverSocket(sock, host, path, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let totalBytes = 0;
     const chunks = [];
-    const timer = setTimeout(() => {
-      sock.destroy();
-      reject(new Error('Exit IP probe response timeout'));
-    }, timeoutMs);
-    sock.on('data', (c) => chunks.push(c));
-    sock.on('error', (e) => { clearTimeout(timer); reject(e); });
-    sock.on('end', () => {
+    if (sock._relayRemainder?.length) {
+      chunks.push(sock._relayRemainder);
+      totalBytes += sock._relayRemainder.length;
+      sock._relayRemainder = null;
+    }
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      sock.off('data', onData);
+      sock.off('error', onError);
+      sock.off('end', onEnd);
+      sock.off('close', onClose);
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => {
+      try { sock.destroy(); } catch {}
+      finish(new Error('Exit IP probe response timeout'));
+    }, timeoutMs);
+    const onData = (c) => {
+      totalBytes += c.length;
+      if (totalBytes > 65536) {
+        try { sock.destroy(); } catch {}
+        return finish(new Error('Exit IP probe response too large'));
+      }
+      chunks.push(c);
+    };
+    const onError = (e) => finish(e);
+    const onEnd = () => {
       const raw = Buffer.concat(chunks).toString('utf8');
       const sep = raw.indexOf('\r\n\r\n');
-      const body = sep !== -1 ? raw.slice(sep + 4) : raw;
-      resolve(body.trim());
-    });
+      const head = sep !== -1 ? raw.slice(0, sep) : '';
+      let body = sep !== -1 ? raw.slice(sep + 4) : raw;
+      if (/transfer-encoding\s*:\s*chunked/i.test(head)) {
+        body = decodeChunkedBody(body);
+      }
+      finish(null, body.trim());
+    };
+    const onClose = () => {
+      if (chunks.length) return onEnd();
+      finish(new Error('Exit IP probe socket closed unexpectedly'));
+    };
+    sock.on('data', onData);
+    sock.on('error', onError);
+    sock.on('end', onEnd);
+    sock.on('close', onClose);
     sock.write(
       `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: curl/8.7.1\r\nAccept: application/json,text/plain\r\nConnection: close\r\n\r\n`
     );
@@ -516,7 +732,7 @@ export async function probeProxyExitIp(proxyRaw, timeoutMs = 8000) {
   }
   return {
     ok: false,
-    error: lastErr?.message || '无法探测出口 IP，请检查代理地址与网络连通性',
+    error: redactProxyUrl(lastErr?.message || '无法探测出口 IP，请检查代理地址与网络连通性'),
     latencyMs: Date.now() - started,
   };
 }
@@ -602,9 +818,11 @@ function readHttpStatusLine(sock, timeoutMs = 4500) {
 }
 
 async function probeHttpProxyDirect204(spec, ep, timeoutMs) {
+  const tlsOpts = { host: spec.host, port: spec.port };
+  if (!isIpLiteral(spec.host)) tlsOpts.servername = spec.host;
   const sock = spec.scheme === 'https'
     ? await new Promise((resolve, reject) => {
-        const s = tls.connect({ host: spec.host, port: spec.port, servername: spec.host });
+        const s = tls.connect(tlsOpts);
         const t = setTimeout(() => {
           s.destroy();
           reject(new Error(`连接代理 ${spec.host}:${spec.port} 超时`));
@@ -653,6 +871,10 @@ async function probeHttpProxyConnectTls204(spec, ep, timeoutMs) {
   let tlsSock = null;
   try {
     tunnel.setNoDelay(true);
+    if (tunnel._relayRemainder?.length) {
+      tunnel.unshift(tunnel._relayRemainder);
+      tunnel._relayRemainder = null;
+    }
     tlsSock = await new Promise((resolve, reject) => {
       const s = tls.connect({ socket: tunnel, servername: ep.host });
       const t = setTimeout(() => {
@@ -683,6 +905,10 @@ async function probeSocks5204(spec, ep, timeoutMs) {
   const sock = await connectViaSocks5(spec, ep.host, ep.port, timeoutMs);
   try {
     sock.setNoDelay(true);
+    if (sock._relayRemainder?.length) {
+      sock.unshift(sock._relayRemainder);
+      sock._relayRemainder = null;
+    }
     const statusPromise = readHttpStatusLine(sock, timeoutMs);
     sock.write(
       `GET ${ep.path} HTTP/1.1\r\nHost: ${ep.host}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n`

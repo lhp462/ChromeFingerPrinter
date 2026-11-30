@@ -2347,30 +2347,31 @@ namespace {
 
 bool IsPrivateOrLocalHost(std::string_view addr) {
   if (addr.empty()) return true;
-  if (addr.size() >= 6 &&
-      addr.substr(addr.size() - 6) == ".local") {
+  std::string lower = base::ToLowerASCII(addr);
+  if (lower.size() >= 6 &&
+      lower.substr(lower.size() - 6) == ".local") {
     return true;
   }
-  if (addr == "0.0.0.0" || addr == "::" || addr == "::1" ||
-      addr == "localhost") {
+  if (lower == "0.0.0.0" || lower == "::" || lower == "::1" ||
+      lower == "localhost") {
     return true;
   }
-  if (addr.starts_with("127.") || addr.starts_with("10.") ||
-      addr.starts_with("192.168.") || addr.starts_with("169.254.") ||
-      addr.starts_with("fe80:") || addr.starts_with("FE80:") ||
-      addr.starts_with("fc") || addr.starts_with("fd")) {
+  if (lower.starts_with("127.") || lower.starts_with("10.") ||
+      lower.starts_with("192.168.") || lower.starts_with("169.254.") ||
+      lower.starts_with("fe80:") || lower.starts_with("fc") ||
+      lower.starts_with("fd")) {
     return true;
   }
-  if (addr.starts_with("172.")) {
-    size_t dot2 = addr.find('.', 4);
-    if (dot2 != std::string_view::npos && dot2 > 4 && dot2 <= 6) {
+  if (lower.starts_with("172.")) {
+    size_t dot2 = lower.find('.', 4);
+    if (dot2 != std::string::npos && dot2 > 4 && dot2 <= 6) {
       int second = 0;
       for (size_t i = 4; i < dot2; ++i) {
-        if (addr[i] < '0' || addr[i] > '9') {
+        if (lower[i] < '0' || lower[i] > '9') {
           second = -1;
           break;
         }
-        second = second * 10 + (addr[i] - '0');
+        second = second * 10 + (lower[i] - '0');
       }
       if (second >= 16 && second <= 31) return true;
     }
@@ -2491,10 +2492,28 @@ std::string SanitizeSdpForWebRtcSpoof(const std::string& sdp,
       if (modified) {
         line = "a=" + fixed;
       }
-    } else if (spoof_is_ipv4 && line.starts_with("c=IN IP4 ")) {
+    } else if (line.starts_with("c=IN IP4 ")) {
       std::string addr = line.substr(9);
       if (!IsPrivateOrLocalHost(addr) && addr != spoof_ip) {
-        line = "c=IN IP4 " + spoof_ip;
+        line = spoof_is_ipv4 ? ("c=IN IP4 " + spoof_ip) : "c=IN IP4 0.0.0.0";
+      }
+    } else if (line.starts_with("c=IN IP6 ")) {
+      std::string addr = line.substr(9);
+      if (!IsPrivateOrLocalHost(addr) && addr != spoof_ip) {
+        line = !spoof_is_ipv4 ? ("c=IN IP6 " + spoof_ip) : "c=IN IP6 ::";
+      }
+    } else if (line.starts_with("a=rtcp:")) {
+      std::vector<std::string> toks = base::SplitString(
+          line, " ", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+      if (toks.size() >= 4 && toks[1] == "IN" &&
+          (toks[2] == "IP4" || toks[2] == "IP6") &&
+          !IsPrivateOrLocalHost(toks[3]) && toks[3] != spoof_ip) {
+        if (toks[2] == "IP4") {
+          toks[3] = spoof_is_ipv4 ? spoof_ip : "0.0.0.0";
+        } else {
+          toks[3] = !spoof_is_ipv4 ? spoof_ip : "::";
+        }
+        line = base::JoinString(toks, " ");
       }
     }
     lines.push_back(std::move(line));
@@ -2563,8 +2582,25 @@ void RTCPeerConnection::DidFailICECandidate(const String& address,
                                             const String& error_text) {
   DCHECK(!closed_);
   DCHECK(GetExecutionContext()->IsContextThread());
+  String safe_address = address;
+  String safe_host_candidate = host_candidate;
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (!cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kWebRtc) &&
+      cfg.has_webrtc_public_ip()) {
+    const std::string addr_utf8 = address.Utf8();
+    if (!addr_utf8.empty() && !IsPrivateOrLocalHost(addr_utf8) &&
+        addr_utf8 != cfg.webrtc_public_ip()) {
+      safe_address = String::FromUtf8(cfg.webrtc_public_ip());
+    }
+    if (!host_candidate.empty() && host_candidate != "0.0.0.0" &&
+        host_candidate != "::") {
+      safe_host_candidate = String::FromUtf8(
+          cfg.webrtc_public_ip().find(':') != std::string::npos ? "::"
+                                                                : "0.0.0.0");
+    }
+  }
   MaybeDispatchEvent(RTCPeerConnectionIceErrorEvent::Create(
-      address, port, host_candidate, url, error_code, error_text));
+      safe_address, port, safe_host_candidate, url, error_code, error_text));
 }
 
 void RTCPeerConnection::DidChangeSessionDescriptions(
@@ -2948,8 +2984,9 @@ void RTCPeerConnection::ChangeIceGatheringState(
         const auto& webrtc_cfg = peer_handler_->GetConfiguration();
         for (const auto& server : webrtc_cfg.servers) {
           for (const auto& u : server.urls) {
-            if (u.starts_with("stun:") || u.starts_with("stuns:") ||
-                u.starts_with("turn:") || u.starts_with("turns:")) {
+            std::string lower_u = base::ToLowerASCII(u);
+            if (lower_u.starts_with("stun:") || lower_u.starts_with("stuns:") ||
+                lower_u.starts_with("turn:") || lower_u.starts_with("turns:")) {
               stun_url = u;
               break;
             }

@@ -156,8 +156,11 @@ FingerprintConfig::FingerprintConfig() {
   if (cmd->HasSwitch(switches::kFingerprintPlatform)) {
     std::string raw_plat = cmd->GetSwitchValueASCII(switches::kFingerprintPlatform);
     if (!raw_plat.empty()) {
-      platform_ = NormalizePlatform(raw_plat, host_platform_);
-      has_platform_override_ = true;
+      std::string normalized = NormalizePlatform(raw_plat, "");
+      if (!normalized.empty()) {
+        platform_ = std::move(normalized);
+        has_platform_override_ = true;
+      }
     }
   }
 
@@ -299,14 +302,9 @@ FingerprintConfig::FingerprintConfig() {
     }
   }
 
+  // FP_STEALTH_CDP is populated single-threaded in content/renderer/renderer_main.cc
+  // before worker/IO threads spawn; never mutate global environ here.
   stealth_cdp_ = cmd->HasSwitch(switches::kStealthCdp);
-  if (stealth_cdp_) {
-#if BUILDFLAG(IS_WIN)
-    _putenv_s("FP_STEALTH_CDP", "1");
-#else
-    setenv("FP_STEALTH_CDP", "1", 1);
-#endif
-  }
 }
 
 }  // namespace fingerprint

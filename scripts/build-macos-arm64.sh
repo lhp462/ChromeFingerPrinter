@@ -16,11 +16,20 @@ JOBS="${JOBS:-3}"
 PHASE="${1:-all}"
 
 log() {
+  mkdir -p "$(dirname "$BUILD_LOG")"
   echo "[$(date '+%H:%M:%S')] $*" | tee -a "$BUILD_LOG"
 }
 
 run_prepare() {
   log "=== Phase 1: Prune binaries, apply patches, domain substitution ==="
+  if [[ ! -d "$SRC_DIR" ]]; then
+    echo "Error: Chromium source directory not found at $SRC_DIR" >&2
+    exit 1
+  fi
+  if [[ ! -d "$MAIN_REPO" ]]; then
+    echo "Error: ungoogled-chromium repo not found at $MAIN_REPO" >&2
+    exit 1
+  fi
   mkdir -p "$SRC_DIR/out/Default"
   python3 "$MAIN_REPO/utils/prune_binaries.py" "$SRC_DIR" "$MAIN_REPO/pruning.list"
   python3 "$MAIN_REPO/utils/patches.py" apply "$SRC_DIR" "$MAIN_REPO/patches" "$MACOS_BUILD/patches"
@@ -61,6 +70,7 @@ run_overlay() {
     fi
   done < <(cd "$OVERLAY_DIR" && find . -type f | sed 's|^\./||' | sort)
   log "Applied $copied changed overlay file(s) into $SRC_DIR (unchanged files preserved for fast incremental builds)"
+  python3 "$STUDIO_ROOT/scripts/apply-windows-patches.py" --platform common "$SRC_DIR"
 }
 
 run_gn() {
@@ -70,7 +80,9 @@ run_gn() {
     ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles
   fi
   if [[ ! -x third_party/rust-toolchain/bin/bindgen ]]; then
-    DEVELOPER_DIR="/Library/Developer/CommandLineTools" ./tools/rust/build_bindgen.py --skip-test
+    local clt_dir="${CL_TOOLS_DIR:-/Library/Developer/CommandLineTools}"
+    if [[ ! -d "$clt_dir" ]]; then clt_dir="$DEVELOPER_DIR"; fi
+    DEVELOPER_DIR="$clt_dir" ./tools/rust/build_bindgen.py --skip-test
   fi
   ./out/Default/gn gen out/Default --fail-on-unused-args
   log "gn gen completed successfully"
@@ -82,7 +94,7 @@ run_compile() {
   touch out/Default/.metadata_never_index || true
   nice -n 15 ninja -C out/Default -j"$JOBS" chrome 2>&1 | tee -a "$BUILD_LOG"
   log "=== Phase 4: Clear extended attributes and ad-hoc sign Chromium.app ==="
-  xattr -cs out/Default/Chromium.app || true
+  xattr -crs out/Default/Chromium.app || true
   codesign --force --deep --sign - out/Default/Chromium.app
   log "Build complete: $SRC_DIR/out/Default/Chromium.app"
 }
@@ -99,20 +111,22 @@ run_package() {
   local dist_dir="$STUDIO_ROOT/dist"
   local stage_root
   stage_root="$(mktemp -d "${TMPDIR:-/tmp}/cfp-macos-stage.XXXXXX")"
-  trap 'rm -rf "$stage_root"' RETURN
-  mkdir -p "$dist_dir" "$stage_root/chrome-macos-arm64"
-  # Use ditto to preserve macOS bundle symlinks, permissions, and ad-hoc code signatures
-  ditto "$app_src" "$stage_root/chrome-macos-arm64/Chromium.app"
-  xattr -cs "$stage_root/chrome-macos-arm64/Chromium.app" || true
-  codesign --force --deep --sign - "$stage_root/chrome-macos-arm64/Chromium.app"
-  local zip_out="$dist_dir/ChromeFingerPrinter-${ver}-macos-arm64.zip"
-  rm -f "$zip_out"
-  (cd "$stage_root" && zip -qry -9 "$zip_out" chrome-macos-arm64)
-  local sha256
-  sha256="$(shasum -a 256 "$zip_out" | awk '{print $1}')"
-  log "Packaged: $zip_out ($(du -h "$zip_out" | awk '{print $1}'))"
-  log "SHA-256:  $sha256"
-  echo "$sha256  $(basename "$zip_out")" > "${zip_out}.sha256"
+  (
+    trap 'rm -rf "$stage_root"' EXIT INT TERM
+    mkdir -p "$dist_dir" "$stage_root/chrome-macos-arm64"
+    # Use ditto to preserve macOS bundle symlinks, permissions, and ad-hoc code signatures
+    ditto "$app_src" "$stage_root/chrome-macos-arm64/Chromium.app"
+    xattr -crs "$stage_root/chrome-macos-arm64/Chromium.app" || true
+    codesign --force --deep --sign - "$stage_root/chrome-macos-arm64/Chromium.app"
+    local zip_out="$dist_dir/ChromeFingerPrinter-${ver}-macos-arm64.zip"
+    rm -f "$zip_out"
+    (cd "$stage_root" && zip -qry -9 "$zip_out" chrome-macos-arm64)
+    local sha256
+    sha256="$(shasum -a 256 "$zip_out" | awk '{print $1}')"
+    log "Packaged: $zip_out ($(du -h "$zip_out" | awk '{print $1}'))"
+    log "SHA-256:  $sha256"
+    echo "$sha256  $(basename "$zip_out")" > "${zip_out}.sha256"
+  )
 }
 
 case "$PHASE" in

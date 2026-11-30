@@ -221,7 +221,8 @@ std::string GetUserAgentInternal() {
   std::string product = GetProductAndVersion();
   {
     const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
-    if (cfg.brand() == "chrome" && !cfg.brand_version().empty()) {
+    if ((cfg.brand() == "chrome" || cfg.brand() == "edge") &&
+        !cfg.brand_version().empty()) {
       size_t dot = cfg.brand_version().find('.');
       std::string major = dot != std::string::npos
                               ? cfg.brand_version().substr(0, dot)
@@ -699,6 +700,12 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
 
   if (only_low_entropy_ch) {
     blink::UpdateUserAgentMetadataFingerprint(&metadata);
+    // Preserve the low-entropy-only contract by clearing high-entropy fields.
+    metadata.brand_full_version_list.clear();
+    metadata.full_version.clear();
+    metadata.architecture.clear();
+    metadata.bitness.clear();
+    metadata.platform_version.clear();
     return metadata;
   }
 
@@ -874,6 +881,10 @@ std::string BuildUnifiedPlatformUserAgentFromProduct(
 }
 
 std::string BuildUserAgentFromProduct(const std::string& product) {
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (cfg.has_platform_override() || cfg.enabled()) {
+    return BuildUnifiedPlatformUserAgentFromProduct(product);
+  }
   std::string os_info;
   base::StringAppendF(&os_info, "%s%s", GetUserAgentPlatform().c_str(),
                       BuildOSCpuInfo(IncludeAndroidBuildNumber::Exclude,

@@ -588,9 +588,11 @@ Color LayoutTheme::SystemColor(CSSValueID css_value_id,
       if (cfg.platform() == "macos") {
         switch (css_value_id) {
           case CSSValueID::kHighlight:
+          case CSSValueID::kSelecteditem:
             return is_dark ? Color::FromRGBA32(0xFF3F638B)
                            : Color::FromRGBA32(0xFFB3D7FF);
           case CSSValueID::kHighlighttext:
+          case CSSValueID::kSelecteditemtext:
             return is_dark ? Color::kWhite : Color::kBlack;
           case CSSValueID::kButtonface:
           case CSSValueID::kButtonhighlight:
@@ -616,8 +618,10 @@ Color LayoutTheme::SystemColor(CSSValueID css_value_id,
       } else if (cfg.platform() == "windows") {
         switch (css_value_id) {
           case CSSValueID::kHighlight:
+          case CSSValueID::kSelecteditem:
             return Color::FromRGBA32(0xFF0078D4);
           case CSSValueID::kHighlighttext:
+          case CSSValueID::kSelecteditemtext:
             return Color::kWhite;
           case CSSValueID::kButtonface:
           case CSSValueID::kButtonhighlight:
@@ -640,10 +644,21 @@ Color LayoutTheme::SystemColor(CSSValueID css_value_id,
       } else {
         switch (css_value_id) {
           case CSSValueID::kHighlight:
+          case CSSValueID::kSelecteditem:
             return is_dark ? Color::FromRGBA32(0xFF8AB4F8)
                            : Color::FromRGBA32(0xFF1967D2);
           case CSSValueID::kHighlighttext:
+          case CSSValueID::kSelecteditemtext:
             return is_dark ? Color::kBlack : Color::kWhite;
+          case CSSValueID::kAccentcolor:
+            return RuntimeEnabledFeatures::CSSAccentColorKeywordEnabled()
+                       ? (is_dark ? Color::FromRGBA32(0xFF8AB4F8)
+                                  : Color::FromRGBA32(0xFF1967D2))
+                       : Color();
+          case CSSValueID::kAccentcolortext:
+            return RuntimeEnabledFeatures::CSSAccentColorKeywordEnabled()
+                       ? (is_dark ? Color::kBlack : Color::kWhite)
+                       : Color();
           default:
             return DefaultSystemColor(css_value_id, color_scheme,
                                       color_provider, is_in_web_app_scope);

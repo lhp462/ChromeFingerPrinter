@@ -3516,9 +3516,6 @@ Vector<gfx::RectF> Element::GetClientRectsNoAdjustment() {
   }
   Vector<gfx::RectF> result;
   for (auto& quad : quads) {
-    if (RuntimeEnabledFeatures::FingerprintingClientRectsNoiseEnabled()) {
-      quad.Scale(GetDocument().GetNoiseFactorX(), GetDocument().GetNoiseFactorY());
-    }
     result.emplace_back(quad.BoundingBox());
   }
   return result;

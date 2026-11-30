@@ -142,67 +142,68 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
 }
 #endif
 
-// Static zero-allocation platform font sets for hot-path lookups.
+// Static zero-allocation lowercase platform font sets for hot-path lookups
+// (CSS font-family matching is ASCII case-insensitive).
 static const base::flat_set<std::string_view>& GetPlatformFontSet(
     const std::string& platform) {
   static const base::NoDestructor<base::flat_set<std::string_view>> kWinFonts({
-      "Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria",
-      "Cambria Math", "Candara", "Cascadia Code", "Cascadia Mono",
-      "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New",
-      "Ebrima", "FangSong", "Franklin Gothic Medium", "Gabriola", "Gadugi",
-      "Georgia", "HoloLens MDL2 Assets", "Impact", "Ink Free", "Javanese Text",
-      "KaiTi", "Leelawadee UI", "Lucida Console", "Lucida Sans Unicode",
-      "Malgun Gothic", "Marlett", "Microsoft Himalaya", "Microsoft JhengHei",
-      "Microsoft New Tai Lue", "Microsoft PhagsPa", "Microsoft Sans Serif",
-      "Microsoft Tai Le", "Microsoft YaHei", "Microsoft Yi Baiti",
-      "MingLiU-ExtB", "Mongolian Baiti", "MS Gothic", "MS Sans Serif",
-      "MS Serif", "MS UI Gothic", "MV Boli", "Myanmar Text", "Nirmala UI",
-      "NSimSun", "Palatino Linotype", "Segoe Fluent Icons", "Segoe MDL2 Assets",
-      "Segoe Print", "Segoe Script", "Segoe UI", "Segoe UI Emoji",
-      "Segoe UI Historic", "Segoe UI Symbol", "Segoe UI Variable", "SimHei",
-      "SimSun", "Sitka", "Sylfaen", "Symbol", "Tahoma", "Times New Roman",
-      "Trebuchet MS", "Verdana", "Webdings", "Wingdings", "Yu Gothic",
+      "arial", "arial black", "bahnschrift", "calibri", "cambria",
+      "cambria math", "candara", "cascadia code", "cascadia mono",
+      "comic sans ms", "consolas", "constantia", "corbel", "courier new",
+      "ebrima", "fangsong", "franklin gothic medium", "gabriola", "gadugi",
+      "georgia", "hololens mdl2 assets", "impact", "ink free", "javanese text",
+      "kaiti", "leelawadee ui", "lucida console", "lucida sans unicode",
+      "malgun gothic", "marlett", "microsoft himalaya", "microsoft jhenghei",
+      "microsoft new tai lue", "microsoft phagspa", "microsoft sans serif",
+      "microsoft tai le", "microsoft yahei", "microsoft yi baiti",
+      "mingliu-extb", "mongolian baiti", "ms gothic", "ms sans serif",
+      "ms serif", "ms ui gothic", "mv boli", "myanmar text", "nirmala ui",
+      "nsimsun", "palatino linotype", "segoe fluent icons", "segoe mdl2 assets",
+      "segoe print", "segoe script", "segoe ui", "segoe ui emoji",
+      "segoe ui historic", "segoe ui symbol", "segoe ui variable", "simhei",
+      "simsun", "sitka", "sylfaen", "symbol", "tahoma", "times new roman",
+      "trebuchet ms", "verdana", "webdings", "wingdings", "yu gothic",
   });
   static const base::NoDestructor<base::flat_set<std::string_view>> kMacFonts({
-      "American Typewriter", "Andale Mono", "Apple Chancery",
-      "Apple Color Emoji", "Apple SD Gothic Neo", "Apple Symbols",
-      "AppleGothic", "Arial", "Arial Hebrew", "Arial Narrow",
-      "Arial Rounded MT", "Arial Unicode MS", "Athelas", "Avenir",
-      "Avenir Next", "Baskerville", "Big Caslon", "Bodoni 72",
-      "Book Antiqua", "Bradley Hand", "Brush Script MT", "Chalkboard",
-      "Chalkboard SE", "Chalkduster", "Charter", "Cochin", "Comic Sans MS",
-      "Copperplate", "Courier", "Courier New", "Didot", "DIN Alternate",
-      "DIN Condensed", "Futura", "Galvji", "Garamond", "Geeza Pro", "Geneva",
-      "Georgia", "Gill Sans", "Heiti SC", "Heiti TC", "Helvetica",
-      "Helvetica Neue", "HelveticaNeue", "Herculanum", "Hiragino Kaku Gothic Pro",
-      "Hiragino Kaku Gothic ProN", "Hiragino Maru Gothic ProN",
-      "Hiragino Mincho ProN", "Hiragino Sans", "Hiragino Sans GB",
-      "HiraginoSans-W3", "Hoefler Text", "Impact", "Iowan Old Style",
-      "Kaiti SC", "Kaiti TC",
-      "Kefa", "Kohinoor Bangla", "Kohinoor Devanagari", "Lucida Grande",
-      "Luminari", "Marion", "Marker Felt", "Menlo", "Menlo-Regular", "Monaco",
-      "Noteworthy",
-      "Optima", "Palatino", "Papyrus", "Phosphate", "PingFang HK",
-      "PingFang SC", "PingFangSC-Regular", "PingFang TC", "PT Mono", "PT Sans", "PT Serif",
-      "Rockwell", "Savoye LET", "Seravek", "Skia", "Snell Roundhand",
-      "Songti SC", "Songti TC", "STFangsong", "STHeiti", "STKaiti", "STSong",
-      "STXihei", "Sukhumvit Set", "Superclarendon", "Symbol", "Tahoma",
-      "Thonburi", "Times", "Times New Roman", "Trebuchet MS", "Verdana",
-      "Webdings", "Wingdings", "Wingdings 2", "Wingdings 3", "YuGothic",
-      "YuMincho", "Zapf Dingbats", "Zapfino",
+      "american typewriter", "andale mono", "apple chancery",
+      "apple color emoji", "apple sd gothic neo", "apple symbols",
+      "applegothic", "arial", "arial hebrew", "arial narrow",
+      "arial rounded mt", "arial unicode ms", "athelas", "avenir",
+      "avenir next", "baskerville", "big caslon", "bodoni 72",
+      "book antiqua", "bradley hand", "brush script mt", "chalkboard",
+      "chalkboard se", "chalkduster", "charter", "cochin", "comic sans ms",
+      "copperplate", "courier", "courier new", "didot", "din alternate",
+      "din condensed", "futura", "galvji", "garamond", "geeza pro", "geneva",
+      "georgia", "gill sans", "heiti sc", "heiti tc", "helvetica",
+      "helvetica neue", "helveticaneue", "herculanum", "hiragino kaku gothic pro",
+      "hiragino kaku gothic pron", "hiragino maru gothic pron",
+      "hiragino mincho pron", "hiragino sans", "hiragino sans gb",
+      "hiraginosans-w3", "hoefler text", "impact", "iowan old style",
+      "kaiti sc", "kaiti tc",
+      "kefa", "kohinoor bangla", "kohinoor devanagari", "lucida grande",
+      "luminari", "marion", "marker felt", "menlo", "menlo-regular", "monaco",
+      "noteworthy",
+      "optima", "palatino", "papyrus", "phosphate", "pingfang hk",
+      "pingfang sc", "pingfangsc-regular", "pingfang tc", "pt mono", "pt sans", "pt serif",
+      "rockwell", "savoye let", "seravek", "skia", "snell roundhand",
+      "songti sc", "songti tc", "stfangsong", "stheiti", "stkaiti", "stsong",
+      "stxihei", "sukhumvit set", "superclarendon", "symbol", "tahoma",
+      "thonburi", "times", "times new roman", "trebuchet ms", "verdana",
+      "webdings", "wingdings", "wingdings 2", "wingdings 3", "yugothic",
+      "yumincho", "zapf dingbats", "zapfino",
   });
   static const base::NoDestructor<base::flat_set<std::string_view>> kLinFonts({
-      "Ubuntu", "Ubuntu Condensed", "Ubuntu Light", "Ubuntu Mono",
-      "Ubuntu Sans", "Ubuntu Sans Mono", "DejaVu Sans",
-      "DejaVu Sans Condensed", "DejaVu Sans Light", "DejaVu Sans Mono",
-      "DejaVu Serif", "DejaVu Serif Condensed", "DejaVu Math TeX Gyre",
-      "Liberation Sans", "Liberation Sans Narrow", "Liberation Serif",
-      "Liberation Mono", "Noto Sans", "Noto Sans CJK SC", "Noto Sans Display",
-      "Noto Sans Mono", "Noto Serif", "Noto Serif Display", "Noto Mono",
-      "Noto Color Emoji", "Nimbus Sans", "Nimbus Sans L",
-      "Nimbus Sans Narrow", "Nimbus Roman", "Nimbus Roman No9 L",
-      "Nimbus Mono", "Nimbus Mono L", "Nimbus Mono PS", "Roboto",
-      "FreeSans", "FreeSerif", "FreeMono",
+      "ubuntu", "ubuntu condensed", "ubuntu light", "ubuntu mono",
+      "ubuntu sans", "ubuntu sans mono", "dejavu sans",
+      "dejavu sans condensed", "dejavu sans light", "dejavu sans mono",
+      "dejavu serif", "dejavu serif condensed", "dejavu math tex gyre",
+      "liberation sans", "liberation sans narrow", "liberation serif",
+      "liberation mono", "noto sans", "noto sans cjk sc", "noto sans display",
+      "noto sans mono", "noto serif", "noto serif display", "noto mono",
+      "noto color emoji", "nimbus sans", "nimbus sans l",
+      "nimbus sans narrow", "nimbus roman", "nimbus roman no9 l",
+      "nimbus mono", "nimbus mono l", "nimbus mono ps", "roboto",
+      "freesans", "freeserif", "freemono",
   });
   static const base::NoDestructor<base::flat_set<std::string_view>> kEmpty;
   if (platform == "windows") return *kWinFonts;
@@ -258,15 +259,15 @@ static SemanticHostFontChoice PickSemanticHostFont(std::string_view requested,
                        lower.find("mingliu") != std::string::npos ||
                        lower.find("cjk") != std::string::npos);
 #if BUILDFLAG(IS_MAC)
-  // Avoid macOS default sans-serif (Helvetica/PingFang SC) and default monospace
-  // (Menlo) so substituted target-OS fonts remain measurably distinct from both
-  // generic fallback baselines during font-enumeration probes.
-  static constexpr std::array<const char*, 4> kMono = {
-      "Monaco", "Courier New", "Andale Mono", "PT Mono"};
+  // Avoid macOS defaults and IsUniversalFont entries so substituted target-OS
+  // fonts remain measurably distinct from both generic baselines and universal
+  // web fonts during font-enumeration probes.
+  static constexpr std::array<const char*, 3> kMono = {
+      "Monaco", "Andale Mono", "PT Mono"};
   static constexpr const char* kMonoFallback = "Monaco";
   static constexpr std::array<const char*, 4> kSerif = {
-      "Georgia", "Palatino", "Baskerville", "Didot"};
-  static constexpr const char* kSerifFallback = "Georgia";
+      "Palatino", "Baskerville", "Didot", "Hoefler Text"};
+  static constexpr const char* kSerifFallback = "Palatino";
   static constexpr std::array<const char*, 4> kCjk = {
       "Hiragino Sans GB", "STHeiti", "Songti SC", "Kaiti SC"};
   static constexpr const char* kCjkFallback = "Hiragino Sans GB";
@@ -277,20 +278,18 @@ static SemanticHostFontChoice PickSemanticHostFont(std::string_view requested,
   static constexpr const char* kKrFallback = "Apple SD Gothic Neo";
   static constexpr const char* kEmoji = "Apple Color Emoji";
   static constexpr std::array<const char*, 6> kSans = {
-      "Avenir", "Gill Sans", "Optima", "Geneva", "Trebuchet MS", "Verdana"};
-  static constexpr const char* kSansFallback = "Verdana";
+      "Avenir", "Gill Sans", "Optima", "Geneva", "Futura", "Helvetica Neue"};
+  static constexpr const char* kSansFallback = "Avenir";
 #elif BUILDFLAG(IS_WIN)
-  // Generic cross-OS monospace is forced to "Courier New" in font_selector.cc,
-  // so Consolas / Lucida Console / Cascadia Mono / Cascadia Code all remain
-  // measurably distinct from baseMono while giving Menlo/Monaco/PT Mono/Andale
-  // Mono distinct metrics. Always provide a guaranteed Windows 10/11 fallback
-  // in case an optional Win11/CJK font is absent on a stripped Windows SKU.
+  // Generic cross-OS families are mapped to universal fonts in font_selector.cc.
+  // Exclude IsUniversalFont entries from substitute pools so target-OS fonts
+  // never collide with Arial/Verdana/Tahoma/Georgia/Courier New baselines.
   static constexpr std::array<const char*, 4> kMono = {
       "Consolas", "Lucida Console", "Cascadia Mono", "Cascadia Code"};
   static constexpr const char* kMonoFallback = "Lucida Console";
   static constexpr std::array<const char*, 5> kSerif = {
-      "Georgia", "Cambria", "Palatino Linotype", "Constantia", "Sitka Text"};
-  static constexpr const char* kSerifFallback = "Georgia";
+      "Cambria", "Palatino Linotype", "Constantia", "Sitka Text", "Sylfaen"};
+  static constexpr const char* kSerifFallback = "Cambria";
   static constexpr std::array<const char*, 6> kCjk = {
       "Microsoft YaHei", "SimSun", "SimHei", "DengXian", "KaiTi", "FangSong"};
   static constexpr const char* kCjkFallback = "Microsoft YaHei";
@@ -300,9 +299,9 @@ static SemanticHostFontChoice PickSemanticHostFont(std::string_view requested,
   static constexpr std::array<const char*, 1> kKr = {"Malgun Gothic"};
   static constexpr const char* kKrFallback = "Malgun Gothic";
   static constexpr const char* kEmoji = "Segoe UI Emoji";
-  static constexpr std::array<const char*, 11> kSans = {
-      "Segoe UI", "Calibri", "Tahoma", "Verdana", "Trebuchet MS", "Candara",
-      "Corbel", "Bahnschrift", "Franklin Gothic Medium", "Ebrima", "Gadugi"};
+  static constexpr std::array<const char*, 9> kSans = {
+      "Segoe UI", "Calibri", "Candara", "Corbel", "Bahnschrift",
+      "Franklin Gothic Medium", "Ebrima", "Gadugi", "Microsoft Sans Serif"};
   static constexpr const char* kSansFallback = "Segoe UI";
 #else
   static constexpr std::array<const char*, 3> kMono = {
@@ -334,30 +333,32 @@ static SemanticHostFontChoice PickSemanticHostFont(std::string_view requested,
   return {kSans[static_cast<size_t>(hash % kSans.size())], kSansFallback};
 }
 
-// Truly cross-platform generic / core web fonts present on every desktop OS.
-static bool IsUniversalFont(std::string_view font_family) {
+// Truly cross-platform generic / core web fonts present on every desktop OS
+// (stored lowercase for ASCII case-insensitive CSS matching).
+static bool IsUniversalFont(std::string_view lower_font_family) {
   static const base::NoDestructor<base::flat_set<std::string_view>> universal({
       "-webkit-standard", "system-ui",
-      "Arial", "Courier New", "Courier", "Georgia", "Times New Roman",
-      "Times", "Verdana", "Impact", "Comic Sans MS", "Tahoma", "Trebuchet MS",
+      "arial", "courier new", "courier", "georgia", "times new roman",
+      "times", "verdana", "impact", "comic sans ms", "tahoma", "trebuchet ms",
       "cursive", "fantasy", "monospace", "sans-serif", "serif", "math",
   });
-  return universal->contains(font_family);
+  return universal->contains(lower_font_family);
 }
 
 // Same-OS essential UI & CJK fonts that must never be dropped when not
-// emulating a different operating system.
-static bool IsNativeBasicFont(std::string_view font_family) {
+// emulating a different operating system (stored lowercase).
+static bool IsNativeBasicFont(std::string_view lower_font_family) {
   static const base::NoDestructor<base::flat_set<std::string_view>> native_basic({
-      "BlinkMacSystemFont", "Calibri", "Helvetica", "Helvetica Neue",
-      "Lucida Grande",
-      "Microsoft Sans Serif", "MS Sans Serif", "MS Serif", "MS UI Gothic",
-      "Roboto", "Sans", "Segoe UI", "Menlo", "Monaco", "Consolas",
-      "PingFang SC", "PingFang TC", "PingFang HK", "Hiragino Sans GB",
-      "Hiragino Sans", "STHeiti", "Songti SC", "Microsoft YaHei", "SimSun",
-      "Noto Sans CJK SC",
+      "blinkmacsystemfont", "calibri", "helvetica", "helvetica neue",
+      "lucida grande",
+      "microsoft sans serif", "ms sans serif", "ms serif", "ms ui gothic",
+      "roboto", "sans", "segoe ui", "menlo", "monaco", "consolas",
+      "pingfang sc", "pingfang tc", "pingfang hk", "hiragino sans gb",
+      "hiragino sans", "stheiti", "songti sc", "microsoft yahei", "simsun",
+      "noto sans cjk sc",
   });
-  return IsUniversalFont(font_family) || native_basic->contains(font_family);
+  return IsUniversalFont(lower_font_family) ||
+         native_basic->contains(lower_font_family);
 }
 
 
@@ -399,22 +400,23 @@ const FontPlatformData* FontCache::GetFontPlatformData(
       creation_params.CreationType() == kCreateFontByFamily &&
       alternate_font_name != AlternateFontName::kLastResort) {
     const std::string requested_family = creation_params.Family().Utf8();
+    const std::string lower_family = base::ToLowerASCII(requested_family);
     const uint64_t hash = ungoogled::fingerprint::FingerprintConfig::Hash64(
-        cfg.seed(), requested_family);
+        cfg.seed(), lower_family);
 
     if (cfg.platform() != cfg.host_platform()) {
       // Cross-OS emulation: allow only truly cross-platform core fonts directly,
       // semantically map target-OS fonts (e.g. Segoe UI, Consolas, Microsoft YaHei)
       // to distinct host glyphs, and strictly block 100% of host-exclusive fonts
       // (e.g. PingFang SC, Menlo, Monaco, Lucida Grande on spoofed Windows/Linux).
-      if (IsUniversalFont(requested_family)) {
+      if (IsUniversalFont(lower_family)) {
         return font_platform_data_cache_.GetOrCreateFontPlatformData(
             this, font_description, creation_params, alternate_font_name);
       }
       const auto& platform_fonts = GetPlatformFontSet(cfg.platform());
-      if (platform_fonts.contains(requested_family)) {
+      if (platform_fonts.contains(lower_family)) {
         const SemanticHostFontChoice choice =
-            PickSemanticHostFont(requested_family, hash);
+            PickSemanticHostFont(lower_family, hash);
         // For cross-OS @font-face { src: local(...) } probes, resolve the
         // synthesized host family name via family lookup rather than macOS
         // unique-face lookup (which fails for family names like Hiragino Sans GB).
@@ -437,7 +439,7 @@ const FontPlatformData* FontCache::GetFontPlatformData(
       }
       return nullptr;
     } else {
-      if (IsNativeBasicFont(requested_family)) {
+      if (IsNativeBasicFont(lower_family)) {
         return font_platform_data_cache_.GetOrCreateFontPlatformData(
             this, font_description, creation_params, alternate_font_name);
       }

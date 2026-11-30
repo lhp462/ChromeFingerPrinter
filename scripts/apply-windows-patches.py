@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """
-Idempotent Windows/Chromium-148 integration helper applied right after copying
-scripts/src_overlay/ into a Chromium 148 + ungoogled-chromium-windows source tree.
+Idempotent Chromium-148 integration helper applied right after copying
+scripts/src_overlay/ into a Chromium 148 + ungoogled-chromium source tree.
 
-Why this exists:
-  scripts/src_overlay/ carries the 59 modified C++/GN files from the macOS build
-  tree, which assumed upstream fingerprint-chromium / ungoogled-chromium patches
-  had already wired certain header declarations and BUILD.gn dependencies.
-  This script ensures those missing declarations, BUILD.gn deps, runtime feature
-  entries, and Windows cross-OS scrollbar hooks are present without touching any
-  macOS build workflow.
+Supports:
+  --platform common   Cross-platform header declarations & BUILD.gn deps
+                      required on clean macOS / Linux / Windows source trees.
+  --platform windows  (Default) All common patches plus Windows-only hooks
+                      (Win11 Fluent scrollbar, DirectWrite kLastResort fallback,
+                      dbghelp.dll & EXTRA_ATLMFC_DIR toolchain helpers).
 """
 
 from __future__ import annotations
@@ -59,6 +58,18 @@ def ensure_dep_in_build_gn(text: str, dep: str = '"//components/ungoogled:ungoog
         )
         return updated, "patched"
     return text, "no-match"
+
+
+def patch_content_browser_build_gn(text: str) -> tuple[str, str]:
+    dep = '"//components/ungoogled:ungoogled_switches"'
+    m = re.search(r'(source_set\("browser"\)\s*\{[\s\S]*?\bdeps\s*=\s*\[\s*\n)', text)
+    if not m:
+        return ensure_dep_in_build_gn(text, dep)
+    end_idx = text.find("\n  ]", m.end())
+    if end_idx != -1 and "components/ungoogled:ungoogled_switches" in text[m.end() : end_idx]:
+        return text, "already"
+    updated = text[: m.end()] + f"    {dep},\n" + text[m.end() :]
+    return updated, "patched"
 
 
 def patch_core_build_gn(text: str) -> tuple[str, str]:
@@ -244,41 +255,47 @@ def patch_scrollbar_theme_aura_cc(text: str) -> tuple[str, str]:
 def patch_scrollbar_theme_fluent_cc(text: str) -> tuple[str, str]:
     """Windows 11 uses ScrollbarThemeFluent (which overrides ScrollbarThemeAura::ScrollbarThickness).
     Return 0 thickness when spoofing macOS on Windows so offsetWidth - clientWidth == 0px."""
-    if "components/ungoogled/fingerprint_config.h" in text:
-        return text, "already"
-    inc_m = re.search(r'(#include "third_party/blink/renderer/core/scroll/scrollbar_theme_fluent\.h"\s*\n)', text)
-    fn_m = re.search(
-        r"(int ScrollbarThemeFluent::ScrollbarThickness\([^)]*\)\s*const\s*\{\s*\n)",
-        text,
-    )
     thumb_anchor = (
         "  const int scrollbar_thickness =\n"
         "      ScrollbarThickness(scale_from_dip, scrollbar_width);\n"
     )
-    if not inc_m or not fn_m or thumb_anchor not in text:
-        return text, "no-match"
-    text = (
-        text[: inc_m.end()]
-        + '#include "components/ungoogled/fingerprint_config.h"\n'
-        + text[inc_m.end() :]
-    )
-    fn_m = re.search(
-        r"(int ScrollbarThemeFluent::ScrollbarThickness\([^)]*\)\s*const\s*\{\s*\n)",
-        text,
-    )
-    hook = (
-        "  const auto& fp_cfg = ungoogled::fingerprint::FingerprintConfig::Get();\n"
-        "  if (!fp_cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&\n"
-        "      fp_cfg.has_platform_override() && fp_cfg.platform() == \"macos\") {\n"
-        "    return 0;\n"
-        "  }\n"
-    )
-    text = text[: fn_m.end()] + hook + text[fn_m.end() :]
-    text = text.replace(
-        thumb_anchor,
-        thumb_anchor + "  if (scrollbar_thickness == 0) return 0;\n",
-        1,
-    )
+    has_inc = "components/ungoogled/fingerprint_config.h" in text
+    has_thumb = "if (scrollbar_thickness == 0) return 0;" in text
+    if has_inc and has_thumb:
+        return text, "already"
+    if not has_inc:
+        inc_m = re.search(r'(#include "third_party/blink/renderer/core/scroll/scrollbar_theme_fluent\.h"\s*\n)', text)
+        fn_m = re.search(
+            r"(int ScrollbarThemeFluent::ScrollbarThickness\([^)]*\)\s*const\s*\{\s*\n)",
+            text,
+        )
+        if not inc_m or not fn_m:
+            return text, "no-match"
+        text = (
+            text[: inc_m.end()]
+            + '#include "components/ungoogled/fingerprint_config.h"\n'
+            + text[inc_m.end() :]
+        )
+        fn_m = re.search(
+            r"(int ScrollbarThemeFluent::ScrollbarThickness\([^)]*\)\s*const\s*\{\s*\n)",
+            text,
+        )
+        hook = (
+            "  const auto& fp_cfg = ungoogled::fingerprint::FingerprintConfig::Get();\n"
+            "  if (!fp_cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kScreen) &&\n"
+            "      fp_cfg.has_platform_override() && fp_cfg.platform() == \"macos\") {\n"
+            "    return 0;\n"
+            "  }\n"
+        )
+        text = text[: fn_m.end()] + hook + text[fn_m.end() :]
+    if not has_thumb:
+        if thumb_anchor not in text:
+            return text, "no-match"
+        text = text.replace(
+            thumb_anchor,
+            thumb_anchor + "  if (scrollbar_thickness == 0) return 0;\n",
+            1,
+        )
     return text, "patched"
 
 
@@ -335,12 +352,16 @@ def patch_font_cache_skia_win_cc(text: str) -> tuple[str, str]:
     ]
     if all(new in text for _, new in targets):
         return text, "already"
-    changed = False
+    matched = 0
     for old, new in targets:
-        if old in text:
+        if new in text:
+            matched += 1
+        elif old in text:
             text = text.replace(old, new)
-            changed = True
-    return text, ("patched" if changed else "no-match")
+            matched += 1
+    if matched != len(targets):
+        return text, "no-match"
+    return text, "patched"
 
 
 def patch_setup_toolchain_py(text: str) -> tuple[str, str]:
@@ -364,8 +385,14 @@ def patch_setup_toolchain_py(text: str) -> tuple[str, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Apply Windows Chromium 148 header/BUILD.gn integration patches.")
+    parser = argparse.ArgumentParser(description="Apply Chromium 148 header/BUILD.gn integration patches.")
     parser.add_argument("src_dir", type=Path, help="Path to Chromium src/ directory")
+    parser.add_argument(
+        "--platform",
+        choices=("common", "windows"),
+        default="windows",
+        help="Patch scope: 'common' (macOS/Linux/Windows shared headers & BUILD.gn) or 'windows' (all)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Check and report without modifying files")
     args = parser.parse_args()
 
@@ -374,14 +401,14 @@ def main() -> int:
         print(f"Error: Chromium src directory not found: {src}", file=sys.stderr)
         return 1
 
-    print(f"=== Applying Windows Chromium 148 integration patches to {src} ===")
+    print(f"=== Applying Chromium 148 integration patches (platform={args.platform}) to {src} ===")
     results = []
 
-    # 1. Missing header declarations required by scripts/src_overlay/
+    # 1. Cross-platform header declarations required by scripts/src_overlay/
     results.append(patch_file(
         src / "third_party/blink/renderer/core/dom/element.h",
         patch_element_h,
-        "element.h (ShouldSkipClientRectsOffset)",
+        "element.h (ShouldSkipClientRectsOffset, FakeShadowRoot)",
         args.dry_run,
     ))
     results.append(patch_file(
@@ -403,7 +430,7 @@ def main() -> int:
         args.dry_run,
     ))
 
-    # 2. Missing BUILD.gn dependencies & webgl_fingerprint.cc source entry
+    # 2. Cross-platform BUILD.gn dependencies & webgl_fingerprint.cc source entry
     results.append(patch_file(
         src / "third_party/blink/renderer/modules/webgl/BUILD.gn",
         patch_webgl_build_gn,
@@ -416,8 +443,13 @@ def main() -> int:
         "third_party/blink/renderer/core/BUILD.gn (prerequisites public_deps)",
         args.dry_run,
     ))
+    results.append(patch_file(
+        src / "content/browser/BUILD.gn",
+        patch_content_browser_build_gn,
+        "content/browser/BUILD.gn (source_set browser ungoogled_switches dep)",
+        args.dry_run,
+    ))
     for gn_rel in [
-        "content/browser/BUILD.gn",
         "third_party/blink/renderer/modules/battery/BUILD.gn",
         "third_party/blink/renderer/modules/canvas/BUILD.gn",
         "third_party/blink/renderer/modules/font_access/BUILD.gn",
@@ -433,52 +465,47 @@ def main() -> int:
             args.dry_run,
         ))
 
-    # 3. Windows Aura scrollbar & generic monospace cross-OS parity
-    results.append(patch_file(
-        src / "third_party/blink/renderer/core/scroll/scrollbar_theme_aura.cc",
-        patch_scrollbar_theme_aura_cc,
-        "scrollbar_theme_aura.cc (macOS 0px overlay scrollbar when spoofing macOS on Windows)",
-        args.dry_run,
-    ))
-    results.append(patch_file(
-        src / "third_party/blink/renderer/core/scroll/scrollbar_theme_fluent.cc",
-        patch_scrollbar_theme_fluent_cc,
-        "scrollbar_theme_fluent.cc (Win11 Fluent 0px scrollbar when spoofing macOS on Windows)",
-        args.dry_run,
-    ))
-    results.append(patch_file(
-        src / "third_party/blink/renderer/platform/fonts/font_selector.cc",
-        patch_font_selector_cc,
-        "font_selector.cc (cross-OS monospace fallback to Courier New on Windows)",
-        args.dry_run,
-    ))
-    results.append(patch_file(
-        src / "third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc",
-        patch_font_cache_skia_win_cc,
-        "font_cache_skia_win.cc (kLastResort bypass for per-character CJK/Unicode fallback)",
-        args.dry_run,
-    ))
+    if args.platform == "windows":
+        # 3. Windows Fluent scrollbar & DirectWrite per-character fallback
+        results.append(patch_file(
+            src / "third_party/blink/renderer/core/scroll/scrollbar_theme_aura.cc",
+            patch_scrollbar_theme_aura_cc,
+            "scrollbar_theme_aura.cc (macOS 0px overlay scrollbar when spoofing macOS on Windows)",
+            args.dry_run,
+        ))
+        results.append(patch_file(
+            src / "third_party/blink/renderer/core/scroll/scrollbar_theme_fluent.cc",
+            patch_scrollbar_theme_fluent_cc,
+            "scrollbar_theme_fluent.cc (Win11 Fluent 0px scrollbar when spoofing macOS on Windows)",
+            args.dry_run,
+        ))
+        results.append(patch_file(
+            src / "third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc",
+            patch_font_cache_skia_win_cc,
+            "font_cache_skia_win.cc (kLastResort bypass for per-character CJK/Unicode fallback)",
+            args.dry_run,
+        ))
 
-    # 4. Windows SDK dbghelp.dll fallback when Debugging Tools for Windows is absent
-    results.append(patch_file(
-        src / "build/vs_toolchain.py",
-        patch_vs_toolchain_py,
-        "build/vs_toolchain.py (dbghelp.dll fallback)",
-        args.dry_run,
-    ))
-    results.append(patch_file(
-        src / "build/toolchain/win/setup_toolchain.py",
-        patch_setup_toolchain_py,
-        "build/toolchain/win/setup_toolchain.py (EXTRA_ATLMFC_DIR fallback)",
-        args.dry_run,
-    ))
+        # 4. Windows SDK dbghelp.dll & EXTRA_ATLMFC_DIR fallbacks
+        results.append(patch_file(
+            src / "build/vs_toolchain.py",
+            patch_vs_toolchain_py,
+            "build/vs_toolchain.py (dbghelp.dll fallback)",
+            args.dry_run,
+        ))
+        results.append(patch_file(
+            src / "build/toolchain/win/setup_toolchain.py",
+            patch_setup_toolchain_py,
+            "build/toolchain/win/setup_toolchain.py (EXTRA_ATLMFC_DIR fallback)",
+            args.dry_run,
+        ))
 
     warns = sum(1 for r in results if r == "warn")
     skips = sum(1 for r in results if r == "skip")
     patched = sum(1 for r in results if r == "patched")
     already = sum(1 for r in results if r == "already")
     print(f"Summary: patched={patched}, already={already}, warn={warns}, skip={skips}")
-    return 0
+    return 1 if (warns > 0 or skips > 0) else 0
 
 
 if __name__ == "__main__":

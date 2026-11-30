@@ -155,7 +155,9 @@ void SpeechSynthesis::OnSetVoiceList(
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (cfg.has_platform_override() && cfg.platform() != cfg.host_platform()) {
     PopulateSpoofedVoices(cfg.platform(), voice_list_);
-    VoicesDidChange();
+    if (!voice_list_.empty()) {
+      VoicesDidChange();
+    }
     return;
   }
   voice_list_.clear();

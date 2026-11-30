@@ -140,15 +140,24 @@ void BatteryManager::RegisterWithDispatcher() {
 }
 
 void BatteryManager::UnregisterWithDispatcher() {
+  if (ungoogled::fingerprint::FingerprintConfig::Get().enabled()) {
+    return;
+  }
   battery_dispatcher_->RemoveController(this);
 }
 
 bool BatteryManager::HasLastData() {
+  if (ungoogled::fingerprint::FingerprintConfig::Get().enabled()) {
+    return true;
+  }
   return battery_dispatcher_->LatestData();
 }
 
 void BatteryManager::ContextLifecycleStateChanged(
     mojom::FrameLifecycleState state) {
+  if (ungoogled::fingerprint::FingerprintConfig::Get().enabled()) {
+    return;
+  }
   if (state == mojom::FrameLifecycleState::kRunning) {
     has_event_listener_ = true;
     StartUpdating();

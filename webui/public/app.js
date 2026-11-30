@@ -20,11 +20,13 @@ const state = {
     return Number.isFinite(saved) && saved >= 0 ? saved : 600;
   })(),
   latencyTimerId: null,
-  latencyBatchInFlight: false,
+  latencyBatchCount: 0,
   manualBatchChecking: false,
   lastLatencyBatchAt: 0,
   isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
   didInitialLatencyProbe: false,
+  loadAllSeq: 0,
+  sseRefreshTimer: null,
 };
 
 const PLATFORM_VERSIONS = {
@@ -105,6 +107,21 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
+}
+
+function safeColor(c) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(c || '')) ? c : '#3b82f6';
+}
+
+function safeLatencyGrade(g, ms) {
+  if (g === 'fast' || g === 'medium' || g === 'slow') return g;
+  return ms < 150 ? 'fast' : ms <= 450 ? 'medium' : 'slow';
+}
+
+function redactProxyClient(raw) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  return str.replace(/((?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)|(?:^|[\s：]))([^/\s]+)@([^\s/]+)/g, '$1***@$3');
 }
 
 function randomSeed() {
@@ -467,14 +484,14 @@ function renderRunningDock() {
     </div>
     <div class="dock-pills">
       ${running.map((p) => {
-        const color = p.color || '#3b82f6';
-        const memText = p.runtime.memoryMB != null ? `${p.runtime.memoryMB}MB` : '';
-        const cpuText = p.runtime.cpuPercent != null ? `${p.runtime.cpuPercent}%` : '';
+        const color = safeColor(p.color);
+        const memText = p.runtime.memoryMB != null ? `${Number(p.runtime.memoryMB) || 0}MB` : '';
+        const cpuText = p.runtime.cpuPercent != null ? `${Number(p.runtime.cpuPercent) || 0}%` : '';
         return `
-          <div class="dock-pill" style="border-left: 3px solid ${escapeHtml(color)}">
-            <span class="slot-tag" style="background:${escapeHtml(color)};height:20px;min-width:24px;font-size:10.5px;">#${p.slotNumber || '?'}</span>
+          <div class="dock-pill" style="border-left: 3px solid ${color}">
+            <span class="slot-tag" style="background:${color};height:20px;min-width:24px;font-size:10.5px;">#${Number(p.slotNumber) || '?'}</span>
             <span class="dock-pill-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
-            <span class="mono" style="font-size:11px;color:var(--text-muted);">:${p.runtime.cdpPort}${memText ? ` · ${memText}` : ''}${cpuText ? ` · ${cpuText}` : ''}</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);">:${Number(p.runtime.cdpPort) || 0}${memText ? ` · ${memText}` : ''}${cpuText ? ` · ${cpuText}` : ''}</span>
             ${renderLatencyChipHtml(p, { compact: true })}
             <button class="btn btn-primary btn-xs" data-act="focus" data-id="${escapeHtml(p.id)}">聚焦</button>
             <button class="btn btn-secondary btn-xs" data-act="open-audit" data-id="${escapeHtml(p.id)}">自检</button>
@@ -493,7 +510,7 @@ function formatPlatformLabel(p) {
 }
 
 function formatProxyAndLeak(p) {
-  const proxy = p.proxyServer ? p.proxyServer.replace(/\/\/[^:@/]+:[^@/]+@/, '//***@') : '直连';
+  const proxy = p.proxyServer ? redactProxyClient(p.proxyServer) : '直连';
   const leak = p.webrtcMode === 'spoof_public_ip'
     ? 'WebRTC伪装'
     : p.webrtcMode === 'default'
@@ -573,16 +590,17 @@ function renderLatencyChipHtml(p, { compact = false } = {}) {
 
   const lat = getProfileLatency(p);
   if (lat?.ok && typeof lat.latencyMs === 'number') {
-    const grade = lat.grade || (lat.latencyMs < 150 ? 'fast' : lat.latencyMs <= 450 ? 'medium' : 'slow');
+    const ms = Math.round(lat.latencyMs);
+    const grade = safeLatencyGrade(lat.grade, ms);
     const gradeLabel = grade === 'fast' ? '极快' : grade === 'medium' ? '良好' : '偏慢';
     const stale = isLatencyStale(lat);
     const tip = [
-      `代理端到端延迟：${lat.latencyMs} ms（${gradeLabel}）`,
+      `代理端到端延迟：${ms} ms（${gradeLabel}）`,
       `测速目标：${lat.endpoint || '204'}${lat.scheme ? ` · ${lat.scheme.toUpperCase()}` : ''}`,
       `检测时间：${formatClockTime(lat.checkedAt)}（${formatRelativeTime(lat.checkedAt)}）${stale ? ' · 已过期' : ''}`,
       '点击立即重新测速',
     ].join('\n');
-    return `<button type="button" class="latency-chip ${grade}${stale ? ' stale' : ''}" data-act="check-latency" data-id="${escapeHtml(p.id)}" ${slotAttr} title="${escapeHtml(tip)}"><span class="latency-dot"></span>${lat.latencyMs}ms</button>`;
+    return `<button type="button" class="latency-chip ${grade}${stale ? ' stale' : ''}" data-act="check-latency" data-id="${escapeHtml(p.id)}" ${slotAttr} title="${escapeHtml(tip)}"><span class="latency-dot"></span>${ms}ms</button>`;
   }
 
   if (lat && lat.status && lat.status !== 'direct') {
@@ -750,7 +768,7 @@ async function checkAllProxyLatencies({ force = false, silent = false, showProgr
     renderLatencyControlBar();
     return;
   }
-  if (state.latencyBatchInFlight && !showProgress) {
+  if (state.latencyBatchCount > 0 && !showProgress) {
     return;
   }
   if (state.manualBatchChecking && showProgress) {
@@ -760,7 +778,7 @@ async function checkAllProxyLatencies({ force = false, silent = false, showProgr
   const targetHashes = [...new Set(proxyProfiles.map((p) => p.proxyHash))];
   const minFreshMs = force ? 0 : Math.min(30_000, Math.max(5000, Math.floor((state.latencyRefreshSec || 600) * 100)));
 
-  state.latencyBatchInFlight = true;
+  state.latencyBatchCount++;
   if (showProgress) {
     state.manualBatchChecking = true;
     for (const h of targetHashes) {
@@ -809,7 +827,7 @@ async function checkAllProxyLatencies({ force = false, silent = false, showProgr
   } catch (err) {
     if (!silent) toast(`代理测速失败：${err.message}`, 'err');
   } finally {
-    state.latencyBatchInFlight = false;
+    state.latencyBatchCount = Math.max(0, state.latencyBatchCount - 1);
     if (showProgress) {
       state.manualBatchChecking = false;
       for (const h of targetHashes) state.checkingHashes.delete(h);
@@ -929,28 +947,34 @@ function renderTableView(container, list) {
       <tbody>
         ${list.map((p) => {
           const running = Boolean(p.runtime?.running);
-          const color = p.color || '#3b82f6';
+          const color = safeColor(p.color);
           const checked = state.selectedIds.has(p.id) ? 'checked' : '';
           const audit = p.latestAudit?.summary;
+          const aPass = Number(audit?.pass) || 0;
+          const aTotal = Number(audit?.total) || 0;
+          const aFail = Number(audit?.fail) || 0;
           const auditHtml = audit
-            ? `<span class="pill pill-mono ${audit.fail === 0 ? 'pill-live' : 'pill-fail'}">${audit.pass}/${audit.total}</span>`
+            ? `<span class="pill pill-mono ${aFail === 0 ? 'pill-live' : 'pill-fail'}">${aPass}/${aTotal}</span>`
             : '<span style="color:var(--text-muted)">—</span>';
+          const touchTag = Number(p.maxTouchPoints) > 0
+            ? ` <span class="pill">${Number(p.maxTouchPoints)}点触控</span>`
+            : '';
           const statusHtml = running
-            ? `<span class="pill pill-live"><span class="status-dot ok pulse" style="width:5px;height:5px;"></span>PID ${p.runtime.pid}</span>${p.runtime.memoryMB != null ? ` <span class="pill pill-mono">${p.runtime.memoryMB}MB</span>` : ''}`
+            ? `<span class="pill pill-live"><span class="status-dot ok pulse" style="width:5px;height:5px;"></span>PID ${Number(p.runtime.pid) || 0}</span>${p.runtime.memoryMB != null ? ` <span class="pill pill-mono">${Number(p.runtime.memoryMB) || 0}MB</span>` : ''}`
             : '<span style="color:var(--text-muted);font-size:12px;">未启动</span>';
           return `
             <tr class="${running ? 'running' : ''}">
               <td><input type="checkbox" class="card-check" data-sel-id="${escapeHtml(p.id)}" ${checked} /></td>
               <td>
                 <div style="display:flex;align-items:center;gap:8px;white-space:nowrap;">
-                  <span class="slot-tag" style="background:${escapeHtml(color)}">#${p.slotNumber || '?'}</span>
+                  <span class="slot-tag" style="background:${color}">#${Number(p.slotNumber) || '?'}</span>
                   <div style="min-width:0;">
                     <div style="font-weight:600;color:var(--text);max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
                     <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(p.group || '默认分组')}</div>
                   </div>
                 </div>
               </td>
-              <td><span class="pill pill-os">${escapeHtml(formatPlatformLabel(p))}</span></td>
+              <td><span class="pill pill-os">${escapeHtml(formatPlatformLabel(p))}</span>${touchTag}</td>
               <td><span class="mono spec-val clickable" data-copy-seed="${escapeHtml(p.fingerprint)}" title="点击复制 Seed">${escapeHtml(p.fingerprint)}</span></td>
               <td>
                 <div class="table-proxy-cell">
@@ -987,15 +1011,20 @@ function renderCardsView(container, list) {
     const running = Boolean(p.runtime?.running);
     const isSelected = state.selectedIds.has(p.id);
     const warns = lintProfile(p);
-    const color = p.color || '#3b82f6';
-    const slotNum = p.slotNumber || '?';
+    const color = safeColor(p.color);
+    const slotNum = Number(p.slotNumber) || '?';
+    const touchPts = Number(p.maxTouchPoints);
     const screenText = p.screenWidth && p.screenHeight
-      ? `${p.screenWidth}×${p.screenHeight}${p.deviceScaleFactor ? ` @${p.deviceScaleFactor}x` : ''}`
-      : '系统默认';
+      ? `${Number(p.screenWidth)}×${Number(p.screenHeight)}${p.deviceScaleFactor ? ` @${Number(p.deviceScaleFactor)}x` : ''}${touchPts > 0 ? ` · ${touchPts}点触控` : ''}`
+      : (touchPts > 0 ? `系统默认 · ${touchPts}点触控` : '系统默认');
+    const hcLabel = escapeHtml(p.hardwareConcurrency || 'auto');
 
     const audit = p.latestAudit?.summary;
+    const aPass = Number(audit?.pass) || 0;
+    const aTotal = Number(audit?.total) || 0;
+    const aFail = Number(audit?.fail) || 0;
     const auditPill = audit
-      ? `<span class="pill pill-mono ${audit.fail === 0 ? 'pill-live' : 'pill-fail'}" title="最近自检：${escapeHtml(p.latestAudit.receivedAt || '')}">${audit.fail === 0 ? '✓' : '✗'} ${audit.pass}/${audit.total}</span>`
+      ? `<span class="pill pill-mono ${aFail === 0 ? 'pill-live' : 'pill-fail'}" title="最近自检：${escapeHtml(p.latestAudit.receivedAt || '')}">${aFail === 0 ? '✓' : '✗'} ${aPass}/${aTotal}</span>`
       : '';
 
     const tabs = running && Array.isArray(p.runtime.cdp?.tabs) ? p.runtime.cdp.tabs : [];
@@ -1003,7 +1032,7 @@ function renderCardsView(container, list) {
       ? `
         <div class="card-runtime-panel">
           <div class="runtime-row">
-            <span>PID ${p.runtime.pid} · CDP :${p.runtime.cdpPort}${p.runtime.memoryMB != null ? ` · ${p.runtime.memoryMB}MB` : ''}${p.runtime.cpuPercent != null ? ` (${p.runtime.cpuPercent}%)` : ''}</span>
+            <span>PID ${Number(p.runtime.pid) || 0} · CDP :${Number(p.runtime.cdpPort) || 0}${p.runtime.memoryMB != null ? ` · ${Number(p.runtime.memoryMB) || 0}MB` : ''}${p.runtime.cpuPercent != null ? ` (${Number(p.runtime.cpuPercent) || 0}%)` : ''}</span>
             <span>${tabs.length} 个页签</span>
           </div>
           ${tabs.length ? `
@@ -1022,18 +1051,19 @@ function renderCardsView(container, list) {
     const menuOpen = state.openMenuProfileId === p.id;
 
     return `
-      <article class="profile-card ${running ? 'running' : ''} ${isSelected ? 'selected' : ''}">
-        <div class="card-accent-bar" style="background:${escapeHtml(color)}"></div>
+      <article class="profile-card ${running ? 'running' : ''} ${isSelected ? 'selected' : ''} ${menuOpen ? 'menu-open' : ''}">
+        <div class="card-accent-bar" style="background:${color}"></div>
 
         <div class="card-top">
           <div class="card-identity">
             <input type="checkbox" class="card-check" data-sel-id="${escapeHtml(p.id)}" ${isSelected ? 'checked' : ''} title="选中用于批量操作" />
-            <span class="slot-tag" style="background:${escapeHtml(color)}" title="对应浏览器窗口染色与标题 [#${slotNum}]">#${slotNum}</span>
+            <span class="slot-tag" style="background:${color}" title="对应浏览器窗口染色与标题 [#${slotNum}]">#${slotNum}</span>
             <div class="card-title-block">
               <h3 class="card-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
               <div class="card-badges">
                 <span class="pill pill-os">${escapeHtml(formatPlatformLabel(p))}</span>
                 <span class="pill">${escapeHtml(p.group || '默认分组')}</span>
+                ${touchPts > 0 ? `<span class="pill">${touchPts}点触控</span>` : ''}
                 ${running ? '<span class="pill pill-live"><span class="status-dot ok pulse" style="width:5px;height:5px;"></span>运行中</span>' : ''}
                 ${p.lowMemoryMode ? '<span class="pill">省内存</span>' : ''}
                 ${auditPill}
@@ -1050,7 +1080,7 @@ function renderCardsView(container, list) {
           </div>
           <div class="spec-row">
             <span class="spec-label">硬件 / 屏幕</span>
-            <span class="spec-val" title="${p.hardwareConcurrency || 'auto'} 核 · ${escapeHtml(screenText)}">${p.hardwareConcurrency || 'auto'} 核 · ${escapeHtml(screenText)}</span>
+            <span class="spec-val" title="${hcLabel} 核 · ${escapeHtml(screenText)}">${hcLabel} 核 · ${escapeHtml(screenText)}</span>
           </div>
           <div class="spec-row">
             <span class="spec-label">时区 / 语言</span>
@@ -1160,7 +1190,12 @@ function readFormProfile() {
     screenWidth: Number(fd.get('screenWidth') || 0),
     screenHeight: Number(fd.get('screenHeight') || 0),
     deviceScaleFactor: Number(fd.get('deviceScaleFactor') || 0),
-    maxTouchPoints: fd.get('maxTouchPoints') === null ? -1 : Number(fd.get('maxTouchPoints')),
+    maxTouchPoints: (() => {
+      const raw = fd.get('maxTouchPoints');
+      if (raw === null || raw === '') return -1;
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 0 && n <= 20 ? n : -1;
+    })(),
     timezone: fd.get('timezone'),
     lang: fd.get('lang'),
     acceptLang: fd.get('acceptLang'),
@@ -1247,6 +1282,9 @@ function openProfileDrawer(profile = null) {
         stealthCdp: false,
       });
 
+  // Remove any previously injected temporary custom options before hydrating selects
+  form.querySelectorAll('option[data-custom-opt="1"]').forEach((opt) => opt.remove());
+
   for (const key of [
     'id', 'name', 'group', 'color', 'notes', 'fingerprint', 'platform',
     'platformVersion', 'brand', 'brandVersion', 'hardwareConcurrency',
@@ -1255,7 +1293,19 @@ function openProfileDrawer(profile = null) {
     'webrtcPublicIp', 'startupUrl', 'customArgs',
   ]) {
     const el = form.querySelector(`[name="${key}"]`);
-    if (el) el.value = key === 'maxTouchPoints' ? String(defaults.maxTouchPoints ?? -1) : (defaults[key] ?? '');
+    if (!el) continue;
+    const valStr = key === 'maxTouchPoints' ? String(defaults.maxTouchPoints ?? -1) : String(defaults[key] ?? '');
+    if (el.tagName === 'SELECT' && valStr !== '' && !Array.from(el.options).some((o) => o.value === valStr)) {
+      const opt = document.createElement('option');
+      opt.value = valStr;
+      opt.dataset.customOpt = '1';
+      opt.textContent = key === 'maxTouchPoints' ? `${valStr} 点触控（自定义）`
+        : key === 'hardwareConcurrency' ? `${valStr} 核（自定义）`
+        : key === 'deviceScaleFactor' ? `${valStr}x（自定义）`
+        : valStr;
+      el.appendChild(opt);
+    }
+    el.value = valStr;
   }
 
   const disabledSet = new Set(defaults.disableSpoofing || []);
@@ -1301,12 +1351,13 @@ async function openLogsDrawer(profileId) {
       api(`/api/profiles/${encodeURIComponent(profileId)}/preview-cmd`),
       api(`/api/profiles/${encodeURIComponent(profileId)}/logs`),
     ]);
+    if (state.activeLogProfileId !== profileId) return;
     $('#cmdPreview').textContent = cmdData.command;
     $('#logOutput').textContent = logData.logs.length
-      ? logData.logs.join('\n')
+      ? logData.logs.slice(-300).join('\n')
       : '暂无运行日志（点击“启动”后此处实时推送进程输出）';
   } catch (err) {
-    toast(err.message, 'err');
+    if (state.activeLogProfileId === profileId) toast(err.message, 'err');
   }
 }
 
@@ -1330,7 +1381,9 @@ function closeAllMenus() {
    Data Loading & Profile Actions
    ========================================================================== */
 async function loadAll({ silentIfMenuOpen = false } = {}) {
+  const reqSeq = ++state.loadAllSeq;
   const [sys, profRes] = await Promise.all([api('/api/system'), api('/api/profiles')]);
+  if (reqSeq !== state.loadAllSeq) return;
   state.system = sys;
   state.profiles = profRes.profiles;
 
@@ -1389,6 +1442,9 @@ async function handleProfileAction(btn) {
   }
   const profile = state.profiles.find((p) => p.id === id);
   closeAllMenus();
+  if (btn.disabled) return;
+  const shouldDisable = ['launch', 'stop', 'open-audit', 'clone', 'wipe', 'delete'].includes(act);
+  if (shouldDisable) btn.disabled = true;
   try {
     if (act === 'launch') {
       await api(`/api/profiles/${encodeURIComponent(id)}/launch`, { method: 'POST', body: '{}' });
@@ -1448,6 +1504,8 @@ async function handleProfileAction(btn) {
     }
   } catch (err) {
     toast(err.message, 'err');
+  } finally {
+    if (shouldDisable) btn.disabled = false;
   }
 }
 
@@ -1528,6 +1586,7 @@ function bindEvents() {
   });
 
   // Presets inside Drawer
+  const DEFAULT_OS_GROUPS = new Set(['', 'macOS', 'Windows', 'Linux', '默认分组']);
   $$('.preset-card[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = PRESETS[btn.dataset.preset];
@@ -1538,8 +1597,14 @@ function bindEvents() {
         const el = form.querySelector(`[name="${k}"]`);
         if (el) el.value = String(v);
       }
-      if (!form.querySelector('[name="group"]').value.trim()) {
-        form.querySelector('[name="group"]').value =
+      // Reset fields not defined on this preset so stale coordinates/brandVersion don't persist
+      const brandVerEl = form.querySelector('[name="brandVersion"]');
+      if (brandVerEl) brandVerEl.value = preset.brandVersion || '';
+      const locEl = form.querySelector('[name="location"]');
+      if (locEl) locEl.value = preset.location || '';
+      const groupEl = form.querySelector('[name="group"]');
+      if (groupEl && DEFAULT_OS_GROUPS.has(groupEl.value.trim())) {
+        groupEl.value =
           preset.platform === 'macos' ? 'macOS' : preset.platform === 'windows' ? 'Windows' : 'Linux';
       }
       updateVersionDatalist(preset.platform);
@@ -1640,6 +1705,22 @@ function bindEvents() {
       setDrawerTab('device');
       $('#profileForm [name="fingerprint"]').focus();
       toast('请填写 Fingerprint Seed', 'err');
+      return;
+    }
+    if ((payload.screenWidth > 0 && payload.screenHeight === 0) ||
+        (payload.screenHeight > 0 && payload.screenWidth === 0)) {
+      setDrawerTab('device');
+      toast('自定义屏幕分辨率需要同时填写宽度与高度', 'err');
+      return;
+    }
+    if (payload.screenWidth > 0 && (payload.screenWidth < 320 || payload.screenWidth > 7680 || payload.screenHeight < 240 || payload.screenHeight > 4320)) {
+      setDrawerTab('device');
+      toast('屏幕分辨率需在 320×240 至 7680×4320 范围内', 'err');
+      return;
+    }
+    if (payload.startupUrl && !/^(https?:\/\/|about:blank$)/i.test(payload.startupUrl.trim())) {
+      setDrawerTab('advanced');
+      toast('默认启动页仅允许 http://、https:// 或 about:blank', 'err');
       return;
     }
     try {
@@ -1811,7 +1892,10 @@ function bindEvents() {
     try {
       const res = await api('/api/profiles/collisions');
       if (res.ok) {
-        toast(`碰撞体检通过：已扫描 ${res.checkedProfiles} 个环境，无重复 Seed 或 Canvas 哈希`);
+        const canvasNote = res.auditedCanvasCount > 0
+          ? `，其中 ${res.auditedCanvasCount} 个已自检环境无重复 Canvas 哈希`
+          : '（尚未有已自检环境的 Canvas 记录）';
+        toast(`碰撞体检通过：已扫描 ${res.checkedProfiles} 个环境，无重复 Seed${canvasNote}`);
       } else {
         const lines = [];
         if (res.duplicateSeeds.length) {
@@ -1896,7 +1980,8 @@ function bindEvents() {
     e.preventDefault();
     try {
       const fd = new FormData($('#settingsForm'));
-      const rawSec = Number(fd.get('proxyLatencyRefreshSec'));
+      const rawSecStr = String(fd.get('proxyLatencyRefreshSec') ?? '').trim();
+      const rawSec = rawSecStr === '' ? 600 : Number(rawSecStr);
       const proxyLatencyRefreshSec = Number.isFinite(rawSec) ? (rawSec <= 0 ? 0 : Math.min(3600, Math.max(10, Math.round(rawSec)))) : 600;
       state.system = await api('/api/settings', {
         method: 'PUT',
@@ -1971,10 +2056,18 @@ function bindEvents() {
 /* ==========================================================================
    SSE Live Updates & Initialization
    ========================================================================== */
+function scheduleSseLoadAll() {
+  if (state.sseRefreshTimer) clearTimeout(state.sseRefreshTimer);
+  state.sseRefreshTimer = setTimeout(() => {
+    state.sseRefreshTimer = null;
+    loadAll({ silentIfMenuOpen: true }).catch(() => {});
+  }, 180);
+}
+
 function initSse() {
   const es = new EventSource('/api/events');
-  es.addEventListener('status', () => loadAll({ silentIfMenuOpen: true }).catch(() => {}));
-  es.addEventListener('audit', () => loadAll({ silentIfMenuOpen: true }).catch(() => {}));
+  es.addEventListener('status', () => scheduleSseLoadAll());
+  es.addEventListener('audit', () => scheduleSseLoadAll());
   es.addEventListener('proxy-latency', (ev) => {
     try {
       const { proxyHash, result } = JSON.parse(ev.data);
@@ -1990,7 +2083,10 @@ function initSse() {
       if (state.activeLogProfileId === profileId) {
         const box = $('#logOutput');
         if (box.textContent.startsWith('暂无运行日志')) box.textContent = '';
-        box.textContent += (box.textContent ? '\n' : '') + line;
+        const lines = box.textContent ? box.textContent.split('\n') : [];
+        lines.push(String(line));
+        if (lines.length > 300) lines.splice(0, lines.length - 300);
+        box.textContent = lines.join('\n');
         box.scrollTop = box.scrollHeight;
       }
     } catch {}

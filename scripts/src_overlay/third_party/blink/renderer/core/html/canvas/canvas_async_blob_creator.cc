@@ -308,6 +308,9 @@ void CanvasAsyncBlobCreator::ScheduleAsyncBlobCreation(const double& quality) {
          std::max(image_->width(), image_->height()) <= max_dimension)
             ? ImageDataBuffer::Create(image_)
             : ImageDataBuffer::Create(src_data_);
+    if (data_buffer && image_ && image_->SkipFingerprintNoise()) {
+      data_buffer->SetSkipFingerprintNoise(true);
+    }
     if (!IsMainThread()) {
       DCHECK(function_type_ == kOffscreenCanvasConvertToBlobPromise);
       // In-thread case, see (2b) in function comment.
