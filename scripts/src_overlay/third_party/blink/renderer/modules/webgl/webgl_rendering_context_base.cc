@@ -3669,6 +3669,28 @@ bool WebGLRenderingContextBase::ExtensionSupportedAndAllowed(
         }
       }
     }
+    // When spoofing Apple Silicon macOS (ANGLE Metal) on Windows/Linux
+    // (D3D11/Vulkan/OpenGL), hide vendor/desktop extensions not exposed on
+    // macOS Metal so WebGL extension enumeration matches real macOS Chrome.
+    if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kGpu) &&
+        cfg.platform() == "macos" && cfg.host_platform() != "macos") {
+      const char* ext_name = tracker->ExtensionName();
+      if (ext_name) {
+        std::string_view sv(ext_name);
+        if (sv == "NV_shader_noperspective_interpolation" ||
+            sv == "OVR_multiview2" ||
+            sv == "WEBGL_polygon_mode" ||
+            sv == "WEBGL_clip_cull_distance" ||
+            sv == "EXT_clip_control" ||
+            sv == "EXT_conservative_depth" ||
+            sv == "EXT_depth_clamp" ||
+            sv == "WEBGL_blend_func_extended" ||
+            sv == "WEBGL_stencil_texturing" ||
+            sv == "WEBGL_render_shared_exponent") {
+          return false;
+        }
+      }
+    }
   }
   return true;
 }

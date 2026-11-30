@@ -78,6 +78,11 @@ class COMPONENT_EXPORT(UNGOOGLED) FingerprintConfig {
   const std::string& timezone() const { return timezone_; }
   const std::string& webrtc_public_ip() const { return webrtc_public_ip_; }
   bool has_webrtc_public_ip() const { return !webrtc_public_ip_.empty(); }
+
+  // Touch capability override (-1 means auto/unset; 0 disables touch; >0 enables touchscreen).
+  int max_touch_points() const { return max_touch_points_; }
+  bool has_max_touch_points_override() const { return max_touch_points_ >= 0; }
+
   bool stealth_cdp() const { return stealth_cdp_; }
 
   bool IsSpoofingDisabled(SpoofingFeature feature) const {
@@ -130,6 +135,7 @@ class COMPONENT_EXPORT(UNGOOGLED) FingerprintConfig {
 
   std::string timezone_;
   std::string webrtc_public_ip_;
+  int max_touch_points_ = -1;
   bool stealth_cdp_ = false;
   uint32_t disabled_mask_ = 0;
 };

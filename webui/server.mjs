@@ -515,6 +515,9 @@ function sanitizeProfile(input, existing = null) {
   const disableSpoofing = Array.isArray(input.disableSpoofing)
     ? [...new Set(input.disableSpoofing.map((s) => String(s).trim().toLowerCase()).filter(Boolean))]
     : [];
+  const rawTouch = input.maxTouchPoints;
+  const parsedTouch = (rawTouch === '' || rawTouch === null || rawTouch === undefined) ? -1 : Number(rawTouch);
+  const maxTouchPoints = Number.isInteger(parsedTouch) && parsedTouch >= 0 && parsedTouch <= 20 ? parsedTouch : -1;
 
   return {
     id: safeId || `prof-${crypto.randomBytes(4).toString('hex')}`,
@@ -531,6 +534,7 @@ function sanitizeProfile(input, existing = null) {
     screenWidth: input.screenWidth ? Number(input.screenWidth) : 0,
     screenHeight: input.screenHeight ? Number(input.screenHeight) : 0,
     deviceScaleFactor: input.deviceScaleFactor ? Number(input.deviceScaleFactor) : 0,
+    maxTouchPoints,
     timezone: String(input.timezone || '').trim(),
     lang: String(input.lang || '').trim(),
     acceptLang: String(input.acceptLang || '').trim(),
@@ -844,6 +848,16 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
     const y = 48 + ((slotNumber - 1) % 6) * 34;
     args.push(`--window-position=${x},${y}`);
   }
+  // Keep initial physical window cleanly inside spoofed screen bounds so
+  // outerHeight >= innerHeight and visualViewport match natively on large monitors.
+  const hasCustomSize = extraCustom.some((a) => a.startsWith('--window-size'));
+  if (!hasCustomSize && profile.screenWidth > 0 && profile.screenHeight > 0) {
+    const plat = String(profile.platform || HOST_FP_PLATFORM).toLowerCase();
+    const barReserve = plat === 'macos' ? 40 : 48;
+    const targetW = Math.max(640, Math.min(1280, profile.screenWidth - 40));
+    const targetH = Math.max(480, Math.min(860, profile.screenHeight - barReserve - 20));
+    args.push(`--window-size=${targetW},${targetH}`);
+  }
 
   if (profile.fingerprint) args.push(`--fingerprint=${profile.fingerprint}`);
   if (profile.platform) args.push(`--fingerprint-platform=${profile.platform.toLowerCase()}`);
@@ -859,6 +873,9 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
   if (profile.screenHeight > 0) args.push(`--fingerprint-screen-height=${profile.screenHeight}`);
   if (profile.deviceScaleFactor > 0) {
     args.push(`--fingerprint-device-scale-factor=${profile.deviceScaleFactor}`);
+  }
+  if (Number.isInteger(profile.maxTouchPoints) && profile.maxTouchPoints >= 0) {
+    args.push(`--fingerprint-max-touch-points=${profile.maxTouchPoints}`);
   }
   if (profile.timezone) args.push(`--timezone=${profile.timezone}`);
   if (profile.lang) args.push(`--lang=${profile.lang}`);

@@ -91,7 +91,7 @@ cd ChromeFingerPrinter
   3. 将压缩包**完整解压**到仓库根目录（推荐路径 `ChromeFingerPrinter\chrome-win64\chrome.exe`；若通过资源管理器「全部解压缩」生成嵌套目录如 `ChromeFingerPrinter-148.0.7778.215-win64\chrome-win64\chrome.exe`，新版 WebUI 同样会自动扫描识别）。
   4. 也可解压至任意目录，随后在 WebUI **「内核与全局设置」** 中填入 `chrome.exe` 或其所在目录路径（支持直接粘贴资源管理器带引号的路径）。
 
-  > **SHA-256 校验值**：`b7c4c9bb3ac65d21ce68e24d4bf46962f3c489ff0a988c5d7ce0b7cb7864f11b`
+  > **SHA-256 校验值**：`9120cfa811c5b24f33aa3a1db0fa716149f4bb3cbecac5ef6c02029e437a1e5c`
 
 - **macOS Apple Silicon 用户（直接下载预编译版，免编译，仅支持 M1–M4 `arm64`）**：
   1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.3 MB，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
@@ -119,7 +119,7 @@ node webui/server.mjs
 
 ### 第 3 步：创建环境并运行自检
 
-1. 点击右上角 **「新建环境」**，按需选择预设模板（`Windows 11 Chrome` / `Windows 11 Edge` / `macOS M3 Pro` / `macOS M4` / `Linux Chrome`），系统会自动按当前宿主机生成合理的默认配置。
+1. 点击右上角 **「新建环境」**，按需选择预设模板（`Windows 11 Chrome` / `Windows 11 Edge` / `Win 11 触屏笔记本` / `macOS M3 Pro` / `macOS M4` / `Linux Chrome`），系统会自动按当前宿主机生成合理的默认配置。
 2. 如需配置代理，在 **「网络与防泄露」** 标签页填入代理地址（支持 `socks5://user:pass@host:port` / `http://...`），点击 **「探测出口 IP」** 即可自动获取出口地区并一键同步时区与语言。
 3. 保存后点击 **「启动并自检」**，浏览器将自动打开 `/audit` 完成 27 项全栈检测并把评分回传至控制台卡片。
 
@@ -129,7 +129,7 @@ node webui/server.mjs
 
 ### 1. C++ 内核级指纹隔离与抗测谎
 
-所有伪装与噪声注入均位于 Chromium C++ 内核层（`scripts/src_overlay/` 59 个覆盖文件 + `scripts/apply-windows-patches.py` Windows 集成补丁），**完全不向页面注入 JS**：
+所有伪装与噪声注入均位于 Chromium C++ 内核层（`scripts/src_overlay/` 64 个覆盖文件 + `scripts/apply-windows-patches.py` Windows 集成补丁），**完全不向页面注入 JS**：
 - `Function.prototype.toString.call(...)` 全部返回原生 `[native code]`；
 - `navigator` / `screen` 实例无额外自有属性，`Element.prototype` 无 `fakeShadowRoot` 等非标暴露。
 
@@ -137,11 +137,11 @@ node webui/server.mjs
 | :--- | :--- |
 | **身份 / UA / Client Hints 全栈同步** | `navigator.userAgent`、`navigator.platform`、`navigator.userAgentData`（含高熵 `architecture` / `bitness` / `platformVersion` / `fullVersionList`）、HTTP `Sec-CH-UA*` / `Sec-CH-DPR` / `DPR` / `Device-Memory` 与 Web Worker、Iframe **100% 同步**；Edge 品牌版本号符合官方精简规范；`Intl` 默认 Locale 与 `--lang` / `--accept-lang` 跨进程同步。 |
 | **Canvas 2D 确定性微扰 + 抗测谎** | 基于 `seed` 的稀疏边缘奇偶量化微扰，保证 `getImageData`、`toDataURL`、`toBlob`、`OffscreenCanvas.convertToBlob`、`createImageBitmap` 重绘**位级一致且不发生二次加噪**；纯色区域 0 篡改；针对 CreepJS / BrowserScan 的 `putImageData` 已知像素回环测谎，**纯 `putImageData` 回读严格保持 0 字节差异**，一旦执行真实光栅绘制立即恢复确定性微扰。 |
-| **WebGL 1/2 & PBO 深度防护** | 内置跨平台自洽硬件库（Apple Silicon M1–M4 Metal、Windows D3D11 Intel/NVIDIA/AMD、Linux Mesa OpenGL，由 `scripts/gen_optimized_webgl_config.py` 生成）；WebGL2 `PIXEL_PACK_BUFFER`（`readPixels` → `getBufferSubData` / `copyBufferSubData` / 行切片）与 CPU `readPixels` **0 字节差异**；双向封堵 `WEBGL_debug_shaders` 中的 Metal 源码与 HLSL（`SV_Position`/`cbuffer`/`dx_Position`）泄露；按目标 OS 精确门控 ASTC/ETC 压缩纹理扩展与可变 GL 状态（`stencilMask`、`hint`、`antialias: false`）。 |
+| **WebGL 1/2 & PBO 深度防护** | 内置跨平台自洽硬件库（Apple Silicon M1–M4 Metal、Windows D3D11 Intel/NVIDIA/AMD、Linux Mesa OpenGL，由 `scripts/gen_optimized_webgl_config.py` 生成）；WebGL2 `PIXEL_PACK_BUFFER`（`readPixels` → `getBufferSubData` / `copyBufferSubData` / 行切片）与 CPU `readPixels` **0 字节差异**；双向封堵 `WEBGL_debug_shaders` 中的 Metal 源码与 HLSL（`SV_Position`/`cbuffer`/`dx_Position`）泄露；双向门控跨 OS WebGL 扩展（伪装 Windows/Linux 时隐藏 ASTC/ETC，伪装 macOS 时过滤 `NV_shader_noperspective_interpolation` / `OVR_multiview2` / `WEBGL_polygon_mode` / `WEBGL_clip_cull_distance` 等非 Metal 扩展）及可变 GL 状态（`stencilMask`、`hint`、`antialias: false`）。 |
 | **WebGPU 跨系统对齐** | `GPUAdapter.info` 与 `GPUDevice.adapterInfo` 严格一致；在 Windows 伪装 macOS 时自动清除 D3D/Vulkan 驱动特征并校准 `subgroupMinSize=4` / `subgroupMaxSize=32`；在 macOS 伪装 Windows/Linux 时自动屏蔽 `texture-compression-astc` / `etc2` 并钳制 Metal 上限；完整保留真实 WebGPU Compute Shader 执行能力。 |
-| **双向跨系统字体隔离** | 跨 OS 模拟时启用目标系统字体白名单并 100% 阻断宿主机独占字体：Windows 伪装 macOS 时，`PingFang SC` / `PingFangSC-Regular` / `Menlo` / `Menlo-Regular` / `Monaco` / `Lucida Grande` / `Helvetica Neue` / `Apple Color Emoji` 的 `@font-face { src: local(...) }` 与 DOM 宽度均真实可测且语义区分，同时 `Segoe UI` / `Consolas` / `Microsoft YaHei` / `Calibri` 全部不可见且宽度回退至基准；修复了 Windows 跨 OS 下 `system-ui` 与泛族 `monospace`（`Consolas` → `Courier New`）回退，确保 `baseMono !== baseSans` 且不泄露宿主等宽字体。 |
-| **Audio / ClientRects / 滚动条** | `OfflineAudioContext` 对 `ConstantSourceNode` 直流信号 0 篡改（抗测谎），真实音频波形注入基于 seed 的确定性微扰且保持整数采样率；实时 `AudioContext.baseLatency` 按目标 OS 对齐（macOS `256/48000`、Windows/Linux `0.01`）；`ClientRects` 对 `Element` 与 `Range` 严格数学自洽并保护 `position: fixed` 零点；跨 OS 滚动条双向对齐（macOS 模拟 Windows 强制 `15px`，Windows 模拟 macOS 强制 `0px` Overlay 滚动条）。 |
-| **屏幕 / 色域 / 语音 / 硬件** | `screen`、`outerWidth/Height`、`CSS matchMedia`（`device-width` / `device-height` / `resolution` / `color-gamut`）全链路一致（Windows/Linux 强制 24-bit sRGB，macOS 对齐 P3）；`speechSynthesis.getVoices()` 双向隔离（macOS 模拟 Windows 返回 Microsoft 语音，Windows 模拟 macOS 返回 Apple 语音，零跨系统语音泄露）；Battery API 防硬件关联；Geolocation 原生响应 `--fingerprint-location`。 |
+| **双向跨系统字体隔离** | 跨 OS 模拟时启用目标系统字体白名单并 100% 阻断宿主机独占字体：Windows 伪装 macOS 时，`PingFang SC` / `PingFangSC-Regular` / `Menlo` / `Menlo-Regular` / `Monaco` / `Lucida Grande` / `Helvetica Neue` / `Apple Color Emoji` 的 `@font-face { src: local(...) }` 与 DOM 宽度均真实可测且跨族可区分，`-apple-system` / `BlinkMacSystemFont` 与 `system-ui` 严格一致，同时 `Segoe UI` / `Consolas` / `Microsoft YaHei` / `Calibri` 全部不可见且 `window.queryLocalFonts()` 跨 OS 零宿主机字体泄露；修复了 Windows 跨 OS 下 `system-ui` 与泛族 `monospace`（`Courier New`）回退，确保中文/Unicode 零方块缺字。 |
+| **Audio / ClientRects / 滚动条 / 系统色** | `OfflineAudioContext` 对 `ConstantSourceNode` 直流信号 0 篡改（抗测谎），真实音频波形注入基于 seed 的确定性微扰且保持整数采样率；实时 `AudioContext.baseLatency` 按目标 OS 对齐（macOS `256/48000`、Windows/Linux `0.01`）；`ClientRects` 对 `Element` 与 `Range` 严格数学自洽并保护 `position: fixed` 零点；跨 OS 滚动条（Windows 11 `ScrollbarThemeFluent` + `Aura` 伪装 macOS 强制 `0px`）与 CSS 系统主题色（`Highlight` / `HighlightText` / `ButtonFace` / `AccentColor`）双向对齐，杜绝跨系统泄露微软蓝 `#0078D4`。 |
+| **屏幕 / 触控屏与触控板 / 色域 / 语音** | `screen`、`outerWidth/Height >= innerWidth/Height`（防止大屏宿主机伪装小屏时出现负顶栏高度）、`CSS matchMedia`（`device-width` / `device-height` / `resolution` / `color-gamut` / `pointer` / `any-pointer` / `hover`）全链路一致；新增 `--fingerprint-max-touch-points=<0..20>` 完整支持 **Windows 触屏/触控板笔记本**（如 Surface / XPS / ThinkPad 触屏本：`maxTouchPoints=10`、`pointer: fine` + `any-pointer: coarse`），同时在伪装 macOS 时自动将触控点数与 `any-pointer: coarse` 归零防硬件泄露；`speechSynthesis.getVoices()` 双向隔离；Battery API 防硬件关联；Geolocation 原生响应 `--fingerprint-location`。 |
 | **V8 Inspector / CDP 隐蔽性** | V8 Inspector `value-mirror.cc` 在序列化 `Error` 时无副作用检测 `Error.prepareStackTrace` 与原型链 getter，默认即免疫 Brotector / Rebrowser 的 `console.debug(new Error())` 栈陷阱；Windows 下通过 `_putenv_s("FP_STEALTH_CDP", "1")` + `RendererMain` 早期初始化确保 `--stealth-cdp` 在 Windows 与 macOS 上同样完全生效。 |
 
 ---
@@ -217,7 +217,7 @@ python windows-build\ungoogled-chromium\utils\downloads.py unpack `
 
 ```powershell
 # 全流程：prepare(裁剪/上游补丁/域名替换/rust-toolchain合并/v8 test-torque补齐/无BOM args.gn)
-#        -> overlay(应用 59 个 C++ 覆盖文件 + apply-windows-patches.py)
+#        -> overlay(应用 64 个 C++ 覆盖文件 + apply-windows-patches.py)
 #        -> gn(自举 gn.exe / gn gen / 编译 bindgen.exe)
 #        -> compile(调用内置 ninja.exe 编译 chrome.exe)
 .\scripts\build-windows-x64.ps1 -Phase all
@@ -328,6 +328,7 @@ node scripts/redteam-detect.mjs
 | `--fingerprint-screen-width=<px>` | 伪装屏幕宽度（同步 `screen`、`outerWidth`、`CSS matchMedia`） | `--fingerprint-screen-width=1920` |
 | `--fingerprint-screen-height=<px>` | 伪装屏幕高度（同步 `screen`、`outerHeight`、`CSS matchMedia`） | `--fingerprint-screen-height=1080` |
 | `--fingerprint-device-scale-factor=<dpr>` | 伪装 DPR（同步 `devicePixelRatio`、`Sec-CH-DPR`、`matchMedia`） | `--fingerprint-device-scale-factor=2` |
+| `--fingerprint-max-touch-points=<n>` | 伪装触控点数（`0..20`）与 `pointer`/`any-pointer` 能力；缺省在伪装 macOS 时自动归 0，在 Windows/Linux 保留本机硬件；`10` 对应 Windows 触屏笔记本 | `--fingerprint-max-touch-points=10` |
 | `--timezone=<iana>` | 强制 IANA 时区（同步 `Date`、`Intl`、Worker） | `--timezone=America/Los_Angeles` |
 | `--lang=<bcp47>` | 界面语言与 ICU `Intl` 默认 Locale | `--lang=en-US` |
 | `--accept-lang=<list>` | HTTP `Accept-Language` 与 `navigator.languages` | `--accept-lang=en-US,en` |
@@ -376,7 +377,7 @@ ChromeFingerPrinter/
 │   ├── gen_optimized_webgl_config.py    # WebGL1/2 & WebGPU 跨平台硬件参数池生成器
 │   ├── verify-chromium.mjs              # 27 项 × 3 场景自动化回归测试（81 项断言，双端自适应）
 │   ├── redteam-detect.mjs               # 12 类红队反检测探测套件（含实时 CDP 陷阱验证）
-│   └── src_overlay/                     # 59 个 Chromium 148 C++ / GN 内核级覆盖源码文件
+│   └── src_overlay/                     # 64 个 Chromium 148 C++ / GN 内核级覆盖源码文件
 │       ├── components/                  # fingerprint_config / switches / webgl_config_data / user_agent_utils
 │       ├── content/                     # Client Hints 同步 / renderer 进程开关透传与早期初始化
 │       ├── third_party/blink/           # Canvas / WebGL2 PBO / WebGPU / Audio / Font / Screen / WebRTC / Speech / Battery / Scrollbar

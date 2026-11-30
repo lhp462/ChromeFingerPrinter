@@ -3793,6 +3793,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
       switches::kFingerprintLocation,
       switches::kFingerprintTimezone,
       switches::kFingerprintWebrtcIp,
+      switches::kFingerprintMaxTouchPoints,
       switches::kStealthCdp,
       switches::kForceDeviceScaleFactor,
       switches::kForceDisplayColorProfile,

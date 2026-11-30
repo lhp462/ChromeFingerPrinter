@@ -232,6 +232,10 @@
                   <strong>Windows 11 · Edge</strong>
                   <span>2560×1440 @1.25x · 伦敦</span>
                 </button>
+                <button type="button" class="preset-card" data-preset="win11-touch">
+                  <strong>Win 11 触屏笔记本</strong>
+                  <span>1920×1080 @1.25x · 10点触控</span>
+                </button>
                 <button type="button" class="preset-card" data-preset="linux-chrome">
                   <strong>Linux · Chrome</strong>
                   <span>1920×1080 @1x · UTC</span>
@@ -342,6 +346,15 @@
                   </select>
                 </label>
               </div>
+              <label class="field">
+                <span>触控屏与触控板指针能力 (--fingerprint-max-touch-points)</span>
+                <select name="maxTouchPoints">
+                  <option value="-1">自动（macOS 自动归 0 防触屏泄露；Win/Linux 跟随本机）</option>
+                  <option value="0">0 点（非触屏桌面 / 仅触控板笔记本 / MacBook）</option>
+                  <option value="5">5 点触控（Windows 触屏笔记本 · 触控+触控板）</option>
+                  <option value="10">10 点触控（Surface / XPS / ThinkPad 触屏笔记本）</option>
+                </select>
+              </label>
             </div>
           </div>
 

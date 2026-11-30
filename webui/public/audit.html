@@ -627,7 +627,7 @@
         add('M6-webrtc', 'WebRTC ICE 候选与防泄露状态', 'WARN', String(e));
       }
 
-      // 17. CSS matchMedia vs JS screen / DPR / color-gamut consistency (Batch 2 P0)
+      // 17. CSS matchMedia vs JS screen / DPR / color-gamut / pointer & touch consistency (Batch 2 P0)
       try {
         const wOk = window.matchMedia(`(device-width: ${screen.width}px)`).matches;
         const hOk = window.matchMedia(`(device-height: ${screen.height}px)`).matches;
@@ -636,12 +636,18 @@
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const isP3 = window.matchMedia('(color-gamut: p3)').matches;
         const gamutOk = plat.includes('mac') ? true : (!isP3 && screen.colorDepth === 24);
-        const ok = wOk && hOk && dprOk && gamutOk;
-        add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域一致', ok ? 'PASS' : 'FAIL',
-          `device-width(${screen.width}px)=${wOk}, device-height(${screen.height}px)=${hOk}, dpr(${window.devicePixelRatio}dppx)=${dprOk}, colorDepth=${screen.colorDepth}, color-gamut:p3=${isP3}`,
-          { wOk, hOk, dprOk, gamutOk, isP3, colorDepth: screen.colorDepth });
+        const touchPts = navigator.maxTouchPoints || 0;
+        const pointerFine = window.matchMedia('(pointer: fine)').matches;
+        const anyCoarse = window.matchMedia('(any-pointer: coarse)').matches;
+        const touchOk = plat.includes('mac')
+          ? (touchPts === 0 && pointerFine && !anyCoarse)
+          : (touchPts > 0 ? (pointerFine && anyCoarse) : (pointerFine && !anyCoarse));
+        const ok = wOk && hOk && dprOk && gamutOk && touchOk;
+        add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域 / 触控指针一致', ok ? 'PASS' : 'FAIL',
+          `device-width(${screen.width}px)=${wOk}, device-height(${screen.height}px)=${hOk}, dpr(${window.devicePixelRatio}dppx)=${dprOk}, colorDepth=${screen.colorDepth}, color-gamut:p3=${isP3}\nmaxTouchPoints=${touchPts}, pointer:fine=${pointerFine}, any-pointer:coarse=${anyCoarse} (touchOk=${touchOk})`,
+          { wOk, hOk, dprOk, gamutOk, isP3, colorDepth: screen.colorDepth, touchPts, pointerFine, anyCoarse, touchOk });
       } catch (e) {
-        add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域一致', 'FAIL', String(e));
+        add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域 / 触控指针一致', 'FAIL', String(e));
       }
 
       // 18. speechSynthesis.getVoices() OS consistency & WebGL extension OS sanity (Batch 2 P0/P1)
@@ -662,16 +668,18 @@
         const names = voices.map((v) => v.name);
         const appleLeak = names.filter((n) => /\b(Samantha|Tingting|Eddy|Flo|Grandma|Shelley|Sandy|Reed|Mei-Jia|Sinji)\b/i.test(n));
         const winLeak = names.filter((n) => /\bMicrosoft\b/i.test(n));
-        const gl = document.createElement('canvas').getContext('webgl');
+        const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
         const exts = gl ? (gl.getSupportedExtensions() || []) : [];
         const astcLeak = exts.includes('WEBGL_compressed_texture_astc') || exts.includes('WEBGL_compressed_texture_etc');
+        const nonMetalExts = ['NV_shader_noperspective_interpolation', 'OVR_multiview2', 'WEBGL_polygon_mode', 'WEBGL_clip_cull_distance'];
+        const nonMetalLeak = nonMetalExts.filter((e) => exts.includes(e));
         let ok = true;
         if (plat.includes('win')) ok = appleLeak.length === 0 && !astcLeak && winLeak.length > 0;
-        else if (plat.includes('mac')) ok = winLeak.length === 0 && names.length > 0;
+        else if (plat.includes('mac')) ok = winLeak.length === 0 && names.length > 0 && nonMetalLeak.length === 0;
         else if (plat.includes('linux')) ok = appleLeak.length === 0 && winLeak.length === 0 && !astcLeak;
         add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', ok ? 'PASS' : 'FAIL',
-          `platform=${plat}, voices=${names.length} (${names.slice(0, 3).join(', ') || '空'}), ${plat.includes('mac') ? 'macOS语音' : 'Apple语音泄露'}=${appleLeak.length}, ${plat.includes('win') ? 'Windows语音' : 'Win语音泄露'}=${winLeak.length}, ${plat.includes('mac') ? 'Metal扩展' : 'Metal扩展泄露'}=${astcLeak}`,
-          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, winLeak, astcLeak });
+          `platform=${plat}, voices=${names.length} (${names.slice(0, 3).join(', ') || '空'}), ${plat.includes('mac') ? 'macOS语音' : 'Apple语音泄露'}=${appleLeak.length}, ${plat.includes('win') ? 'Windows语音' : 'Win语音泄露'}=${winLeak.length}, ${plat.includes('mac') ? '非Metal扩展泄露' : 'Metal扩展泄露'}=${plat.includes('mac') ? (nonMetalLeak.join(',') || '无') : astcLeak}`,
+          { voiceCount: names.length, sample: names.slice(0, 5), appleLeak, winLeak, astcLeak, nonMetalLeak });
       } catch (e) {
         add('M8-voices-ext', 'SpeechSynthesis 语音与 WebGL 扩展 OS 一致性', 'WARN', String(e));
       }
@@ -770,17 +778,22 @@
         };
         const localYaHei = await testLocalFace('Microsoft YaHei');
         const localPingFang = await testLocalFace('PingFang SC');
+        ctx.font = '72px system-ui'; const wSystemUi = ctx.measureText(txt).width;
+        ctx.font = '72px -apple-system'; const wAppleSys = ctx.measureText(txt).width;
+        ctx.font = '72px "Menlo", monospace'; const wMenlo = ctx.measureText(txt).width;
+        ctx.font = '72px "Monaco", monospace'; const wMonaco = ctx.measureText(txt).width;
+        const appleSysMatch = Math.abs(wAppleSys - wSystemUi) < 0.01;
         let ok = true;
         if (plat.includes('win')) {
           ok = macPresent.length === 0 && winPresent.length === winCore.length && localYaHei && !localPingFang;
         } else if (plat.includes('linux')) {
           ok = macPresent.length === 0 && hasFont('Ubuntu') && hasFont('DejaVu Sans') && !localPingFang;
         } else if (plat.includes('mac')) {
-          ok = macPresent.length >= 4 && winPresent.length === 0;
+          ok = macPresent.length >= 4 && winPresent.length === 0 && appleSysMatch;
         }
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', ok ? 'PASS' : 'FAIL',
-          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Microsoft YaHei=${localYaHei}, PingFang SC=${localPingFang}`,
-          { plat, macPresent, winPresent, localYaHei, localPingFang });
+          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Microsoft YaHei=${localYaHei}, PingFang SC=${localPingFang}\n-apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)} vs ${wSystemUi.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
+          { plat, macPresent, winPresent, localYaHei, localPingFang, appleSysMatch, wMenlo, wMonaco });
       } catch (e) {
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', 'FAIL', String(e));
       }
@@ -848,7 +861,17 @@
 
         const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
         const sbOk = plat.includes('mac') ? true : sbWidth >= 12;
-        const boundsOk = window.outerWidth <= screen.width && window.outerHeight <= screen.height && screen.isExtended === false;
+        const boundsOk = window.outerWidth <= screen.width && window.outerHeight <= screen.height &&
+          window.outerWidth >= window.innerWidth && window.outerHeight >= window.innerHeight &&
+          screen.isExtended === false;
+
+        // Check CSS system Highlight color does not leak Windows Fluent Blue (#0078D4) on macOS
+        const sysColorEl = document.createElement('div');
+        sysColorEl.style.cssText = 'position:absolute;visibility:hidden;background-color:Highlight;';
+        document.body.appendChild(sysColorEl);
+        const highlightBg = getComputedStyle(sysColorEl).backgroundColor;
+        sysColorEl.remove();
+        const sysColorOk = plat.includes('mac') ? (highlightBg !== 'rgb(0, 120, 212)') : true;
 
         let batteryOk = true;
         let batteryStr = 'n/a';
@@ -858,10 +881,10 @@
           batteryStr = `charging=${b.charging}, level=${b.level}, dischargingTime=${b.dischargingTime}`;
         }
 
-        const ok = dprMatch && sbOk && boundsOk && batteryOk;
-        add('M14-dpr-scrollbar-battery', 'HTTP Sec-CH-DPR / 滚动条 / 窗口边界 / 电池防关联', ok ? 'PASS' : 'FAIL',
-          `HTTP Sec-CH-DPR=${hdrDprRaw || '(n/a)'} vs JS dpr=${window.devicePixelRatio} (match=${dprMatch})\nscrollbarWidth=${sbWidth}px (ok=${sbOk}), outer=${window.outerWidth}×${window.outerHeight} <= screen=${screen.width}×${screen.height}, isExtended=${screen.isExtended}\nbattery: ${batteryStr}`,
-          { hdrDpr, jsDpr: window.devicePixelRatio, sbWidth, boundsOk, batteryOk });
+        const ok = dprMatch && sbOk && boundsOk && sysColorOk && batteryOk;
+        add('M14-dpr-scrollbar-battery', 'HTTP Sec-CH-DPR / 滚动条 / 窗口几何 / 系统色 / 电池防关联', ok ? 'PASS' : 'FAIL',
+          `HTTP Sec-CH-DPR=${hdrDprRaw || '(n/a)'} vs JS dpr=${window.devicePixelRatio} (match=${dprMatch})\nscrollbarWidth=${sbWidth}px (ok=${sbOk}), outer=${window.outerWidth}×${window.outerHeight} >= inner=${window.innerWidth}×${window.innerHeight} <= screen=${screen.width}×${screen.height}, isExtended=${screen.isExtended}\nCSS Highlight=${highlightBg} (ok=${sysColorOk}), battery: ${batteryStr}`,
+          { hdrDpr, jsDpr: window.devicePixelRatio, sbWidth, boundsOk, highlightBg, sysColorOk, batteryOk });
       } catch (e) {
         add('M14-dpr-scrollbar-battery', 'HTTP Sec-CH-DPR / 滚动条 / 窗口边界 / 电池防关联', 'FAIL', String(e));
       }

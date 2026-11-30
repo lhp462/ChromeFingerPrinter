@@ -420,6 +420,7 @@ def main() -> int:
         "content/browser/BUILD.gn",
         "third_party/blink/renderer/modules/battery/BUILD.gn",
         "third_party/blink/renderer/modules/canvas/BUILD.gn",
+        "third_party/blink/renderer/modules/font_access/BUILD.gn",
         "third_party/blink/renderer/modules/peerconnection/BUILD.gn",
         "third_party/blink/renderer/modules/speech/BUILD.gn",
         "third_party/blink/renderer/modules/webaudio/BUILD.gn",

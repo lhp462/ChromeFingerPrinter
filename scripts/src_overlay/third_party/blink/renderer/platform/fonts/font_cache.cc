@@ -211,8 +211,13 @@ static const base::flat_set<std::string_view>& GetPlatformFontSet(
   return *kEmpty;
 }
 
-static const char* PickSemanticHostFont(std::string_view requested,
-                                        uint64_t hash) {
+struct SemanticHostFontChoice {
+  const char* primary;
+  const char* fallback;
+};
+
+static SemanticHostFontChoice PickSemanticHostFont(std::string_view requested,
+                                                   uint64_t hash) {
   std::string lower = base::ToLowerASCII(requested);
   const bool is_mono = lower.find("mono") != std::string::npos ||
                        lower.find("menlo") != std::string::npos ||
@@ -258,57 +263,75 @@ static const char* PickSemanticHostFont(std::string_view requested,
   // generic fallback baselines during font-enumeration probes.
   static constexpr std::array<const char*, 4> kMono = {
       "Monaco", "Courier New", "Andale Mono", "PT Mono"};
+  static constexpr const char* kMonoFallback = "Monaco";
   static constexpr std::array<const char*, 4> kSerif = {
       "Georgia", "Palatino", "Baskerville", "Didot"};
+  static constexpr const char* kSerifFallback = "Georgia";
   static constexpr std::array<const char*, 4> kCjk = {
       "Hiragino Sans GB", "STHeiti", "Songti SC", "Kaiti SC"};
+  static constexpr const char* kCjkFallback = "Hiragino Sans GB";
   static constexpr std::array<const char*, 2> kJp = {
       "Hiragino Sans", "Hiragino Kaku Gothic ProN"};
+  static constexpr const char* kJpFallback = "Hiragino Sans";
   static constexpr std::array<const char*, 1> kKr = {"Apple SD Gothic Neo"};
+  static constexpr const char* kKrFallback = "Apple SD Gothic Neo";
   static constexpr const char* kEmoji = "Apple Color Emoji";
   static constexpr std::array<const char*, 6> kSans = {
       "Avenir", "Gill Sans", "Optima", "Geneva", "Trebuchet MS", "Verdana"};
+  static constexpr const char* kSansFallback = "Verdana";
 #elif BUILDFLAG(IS_WIN)
-  // Avoid Windows default generic fallbacks (Arial for sans-serif, Consolas /
-  // Courier New for monospace, Times New Roman for serif) and stick to fonts
-  // guaranteed on all Windows 10/11 SKUs so substituted macOS/Linux target
-  // fonts remain measurably distinct from generic baselines during font probes.
-  // Keep Simplified Chinese CJK substitution strictly on full-coverage Chinese
-  // fonts (never Korean/Japanese fonts that miss Simplified Han glyphs).
-  static constexpr std::array<const char*, 1> kMono = {
-      "Lucida Console"};
-  static constexpr std::array<const char*, 4> kSerif = {
-      "Georgia", "Cambria", "Palatino Linotype", "Constantia"};
-  static constexpr std::array<const char*, 2> kCjk = {
-      "Microsoft YaHei", "SimSun"};
+  // Generic cross-OS monospace is forced to "Courier New" in font_selector.cc,
+  // so Consolas / Lucida Console / Cascadia Mono / Cascadia Code all remain
+  // measurably distinct from baseMono while giving Menlo/Monaco/PT Mono/Andale
+  // Mono distinct metrics. Always provide a guaranteed Windows 10/11 fallback
+  // in case an optional Win11/CJK font is absent on a stripped Windows SKU.
+  static constexpr std::array<const char*, 4> kMono = {
+      "Consolas", "Lucida Console", "Cascadia Mono", "Cascadia Code"};
+  static constexpr const char* kMonoFallback = "Lucida Console";
+  static constexpr std::array<const char*, 5> kSerif = {
+      "Georgia", "Cambria", "Palatino Linotype", "Constantia", "Sitka Text"};
+  static constexpr const char* kSerifFallback = "Georgia";
+  static constexpr std::array<const char*, 6> kCjk = {
+      "Microsoft YaHei", "SimSun", "SimHei", "DengXian", "KaiTi", "FangSong"};
+  static constexpr const char* kCjkFallback = "Microsoft YaHei";
   static constexpr std::array<const char*, 2> kJp = {
       "Yu Gothic", "Microsoft YaHei"};
+  static constexpr const char* kJpFallback = "Microsoft YaHei";
   static constexpr std::array<const char*, 1> kKr = {"Malgun Gothic"};
+  static constexpr const char* kKrFallback = "Malgun Gothic";
   static constexpr const char* kEmoji = "Segoe UI Emoji";
-  static constexpr std::array<const char*, 6> kSans = {
-      "Segoe UI", "Calibri", "Tahoma", "Verdana", "Trebuchet MS", "Candara"};
+  static constexpr std::array<const char*, 11> kSans = {
+      "Segoe UI", "Calibri", "Tahoma", "Verdana", "Trebuchet MS", "Candara",
+      "Corbel", "Bahnschrift", "Franklin Gothic Medium", "Ebrima", "Gadugi"};
+  static constexpr const char* kSansFallback = "Segoe UI";
 #else
   static constexpr std::array<const char*, 3> kMono = {
       "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono"};
+  static constexpr const char* kMonoFallback = "DejaVu Sans Mono";
   static constexpr std::array<const char*, 3> kSerif = {
       "DejaVu Serif", "Liberation Serif", "Noto Serif"};
+  static constexpr const char* kSerifFallback = "DejaVu Serif";
   static constexpr std::array<const char*, 2> kCjk = {
       "Noto Sans", "DejaVu Sans"};
+  static constexpr const char* kCjkFallback = "DejaVu Sans";
   static constexpr std::array<const char*, 2> kJp = {
       "Noto Sans", "DejaVu Sans"};
+  static constexpr const char* kJpFallback = "DejaVu Sans";
   static constexpr std::array<const char*, 2> kKr = {
       "Noto Sans", "DejaVu Sans"};
+  static constexpr const char* kKrFallback = "DejaVu Sans";
   static constexpr const char* kEmoji = "Noto Color Emoji";
   static constexpr std::array<const char*, 4> kSans = {
       "DejaVu Sans", "Liberation Sans", "Ubuntu", "Noto Sans"};
+  static constexpr const char* kSansFallback = "DejaVu Sans";
 #endif
-  if (is_emoji) return kEmoji;
-  if (is_mono) return kMono[static_cast<size_t>(hash % kMono.size())];
-  if (is_kr) return kKr[static_cast<size_t>(hash % kKr.size())];
-  if (is_jp) return kJp[static_cast<size_t>(hash % kJp.size())];
-  if (is_cjk) return kCjk[static_cast<size_t>(hash % kCjk.size())];
-  if (is_serif) return kSerif[static_cast<size_t>(hash % kSerif.size())];
-  return kSans[static_cast<size_t>(hash % kSans.size())];
+  if (is_emoji) return {kEmoji, kEmoji};
+  if (is_mono) return {kMono[static_cast<size_t>(hash % kMono.size())], kMonoFallback};
+  if (is_kr) return {kKr[static_cast<size_t>(hash % kKr.size())], kKrFallback};
+  if (is_jp) return {kJp[static_cast<size_t>(hash % kJp.size())], kJpFallback};
+  if (is_cjk) return {kCjk[static_cast<size_t>(hash % kCjk.size())], kCjkFallback};
+  if (is_serif) return {kSerif[static_cast<size_t>(hash % kSerif.size())], kSerifFallback};
+  return {kSans[static_cast<size_t>(hash % kSans.size())], kSansFallback};
 }
 
 // Truly cross-platform generic / core web fonts present on every desktop OS.
@@ -350,9 +373,24 @@ const FontPlatformData* FontCache::GetFontPlatformData(
   }
 
 #if !BUILDFLAG(IS_MAC)
-  if (creation_params.CreationType() == kCreateFontByFamily &&
-      creation_params.Family() == font_family_names::kSystemUi) {
-    return SystemFontPlatformData(font_description);
+  if (creation_params.CreationType() == kCreateFontByFamily) {
+    const AtomicString& family = creation_params.Family();
+    if (family == font_family_names::kSystemUi) {
+      return SystemFontPlatformData(font_description);
+    }
+    // When emulating macOS on Windows/Linux, map macOS system font aliases
+    // (`-apple-system`, `BlinkMacSystemFont`) to the same platform system-ui
+    // face so `-apple-system` === `BlinkMacSystemFont` === `system-ui`.
+    const auto& sys_cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+    if (sys_cfg.IsSpoofingEnabled(
+            ungoogled::fingerprint::SpoofingFeature::kFont) &&
+        sys_cfg.platform() == "macos") {
+      const std::string family_utf8 = family.Utf8();
+      if (base::EqualsCaseInsensitiveASCII(family_utf8, "-apple-system") ||
+          base::EqualsCaseInsensitiveASCII(family_utf8, "BlinkMacSystemFont")) {
+        return SystemFontPlatformData(font_description);
+      }
+    }
   }
 #endif
 
@@ -375,8 +413,8 @@ const FontPlatformData* FontCache::GetFontPlatformData(
       }
       const auto& platform_fonts = GetPlatformFontSet(cfg.platform());
       if (platform_fonts.contains(requested_family)) {
-        const char* substitute = PickSemanticHostFont(requested_family, hash);
-        FontFaceCreationParams substitute_params{AtomicString(substitute)};
+        const SemanticHostFontChoice choice =
+            PickSemanticHostFont(requested_family, hash);
         // For cross-OS @font-face { src: local(...) } probes, resolve the
         // synthesized host family name via family lookup rather than macOS
         // unique-face lookup (which fails for family names like Hiragino Sans GB).
@@ -384,8 +422,18 @@ const FontPlatformData* FontCache::GetFontPlatformData(
             (alternate_font_name == AlternateFontName::kLocalUniqueFace)
                 ? AlternateFontName::kNoAlternate
                 : alternate_font_name;
-        return font_platform_data_cache_.GetOrCreateFontPlatformData(
-            this, font_description, substitute_params, effective_alt);
+        FontFaceCreationParams substitute_params{AtomicString(choice.primary)};
+        const FontPlatformData* resolved =
+            font_platform_data_cache_.GetOrCreateFontPlatformData(
+                this, font_description, substitute_params, effective_alt);
+        if (!resolved && choice.fallback &&
+            std::string_view(choice.fallback) !=
+                std::string_view(choice.primary)) {
+          FontFaceCreationParams fallback_params{AtomicString(choice.fallback)};
+          resolved = font_platform_data_cache_.GetOrCreateFontPlatformData(
+              this, font_description, fallback_params, effective_alt);
+        }
+        return resolved;
       }
       return nullptr;
     } else {

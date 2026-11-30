@@ -381,12 +381,36 @@ mojom::blink::PointerType MediaValues::CalculatePrimaryPointerType(
     LocalFrame* frame) {
   DCHECK(frame);
   DCHECK(frame->GetSettings());
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (!cfg.IsSpoofingDisabled(
+          ungoogled::fingerprint::SpoofingFeature::kScreen)) {
+    if (cfg.has_max_touch_points_override() ||
+        (cfg.platform() == "macos" &&
+         (cfg.has_platform_override() || cfg.enabled()))) {
+      return mojom::blink::PointerType::kPointerFineType;
+    }
+  }
   return frame->GetSettings()->GetPrimaryPointerType();
 }
 
 int MediaValues::CalculateAvailablePointerTypes(LocalFrame* frame) {
   DCHECK(frame);
   DCHECK(frame->GetSettings());
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (!cfg.IsSpoofingDisabled(
+          ungoogled::fingerprint::SpoofingFeature::kScreen)) {
+    if (cfg.has_max_touch_points_override()) {
+      int mask = static_cast<int>(mojom::blink::PointerType::kPointerFineType);
+      if (cfg.max_touch_points() > 0) {
+        mask |= static_cast<int>(mojom::blink::PointerType::kPointerCoarseType);
+      }
+      return mask;
+    }
+    if (cfg.platform() == "macos" &&
+        (cfg.has_platform_override() || cfg.enabled())) {
+      return static_cast<int>(mojom::blink::PointerType::kPointerFineType);
+    }
+  }
   return frame->GetSettings()->GetAvailablePointerTypes();
 }
 
@@ -394,6 +418,15 @@ mojom::blink::HoverType MediaValues::CalculatePrimaryHoverType(
     LocalFrame* frame) {
   DCHECK(frame);
   DCHECK(frame->GetSettings());
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (!cfg.IsSpoofingDisabled(
+          ungoogled::fingerprint::SpoofingFeature::kScreen)) {
+    if (cfg.has_max_touch_points_override() ||
+        (cfg.platform() == "macos" &&
+         (cfg.has_platform_override() || cfg.enabled()))) {
+      return mojom::blink::HoverType::kHoverHoverType;
+    }
+  }
   return frame->GetSettings()->GetPrimaryHoverType();
 }
 
@@ -407,6 +440,15 @@ MediaValues::CalculateOutputDeviceUpdateAbilityType(LocalFrame* frame) {
 int MediaValues::CalculateAvailableHoverTypes(LocalFrame* frame) {
   DCHECK(frame);
   DCHECK(frame->GetSettings());
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (!cfg.IsSpoofingDisabled(
+          ungoogled::fingerprint::SpoofingFeature::kScreen)) {
+    if (cfg.has_max_touch_points_override() ||
+        (cfg.platform() == "macos" &&
+         (cfg.has_platform_override() || cfg.enabled()))) {
+      return static_cast<int>(mojom::blink::HoverType::kHoverHoverType);
+    }
+  }
   return frame->GetSettings()->GetAvailableHoverTypes();
 }
 

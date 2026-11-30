@@ -289,6 +289,16 @@ FingerprintConfig::FingerprintConfig() {
     }
   }
 
+  if (cmd->HasSwitch(switches::kFingerprintMaxTouchPoints)) {
+    int tp = -1;
+    if (base::StringToInt(
+            cmd->GetSwitchValueASCII(switches::kFingerprintMaxTouchPoints),
+            &tp) &&
+        tp >= 0 && tp <= 20) {
+      max_touch_points_ = tp;
+    }
+  }
+
   stealth_cdp_ = cmd->HasSwitch(switches::kStealthCdp);
   if (stealth_cdp_) {
 #if BUILDFLAG(IS_WIN)

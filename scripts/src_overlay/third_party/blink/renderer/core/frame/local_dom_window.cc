@@ -1671,19 +1671,71 @@ gfx::Size LocalDOMWindow::GetViewportSize() const {
 }
 
 int LocalDOMWindow::innerHeight() const {
-  if (!GetFrame())
+  LocalFrame* frame = GetFrame();
+  if (!frame)
     return 0;
 
-  return AdjustForAbsoluteZoom::AdjustInt(GetViewportSize().height(),
-                                          GetFrame()->LayoutZoomFactor());
+  int height = AdjustForAbsoluteZoom::AdjustInt(GetViewportSize().height(),
+                                                frame->LayoutZoomFactor());
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (frame->IsMainFrame() &&
+      !cfg.IsSpoofingDisabled(
+          ungoogled::fingerprint::SpoofingFeature::kScreen) &&
+      cfg.has_screen_size_override()) {
+    if (Page* page = frame->GetPage()) {
+      ChromeClient& chrome_client = page->GetChromeClient();
+      int raw_outer = 0;
+      if (page->GetSettings().GetReportScreenSizeInPhysicalPixelsQuirk()) {
+        raw_outer = static_cast<int>(
+            lroundf(chrome_client.RootWindowRect(*frame).height() *
+                    chrome_client.GetScreenInfo(*frame).device_scale_factor));
+      } else {
+        raw_outer = chrome_client.RootWindowRect(*frame).height();
+      }
+      int spoofed_outer = std::min(raw_outer, cfg.screen_height());
+      if (raw_outer > spoofed_outer) {
+        int chrome_ui = std::max(0, raw_outer - height);
+        height = std::min(height, std::max(0, spoofed_outer - chrome_ui));
+      } else if (spoofed_outer > 0 && height > spoofed_outer) {
+        height = spoofed_outer;
+      }
+    }
+  }
+  return height;
 }
 
 int LocalDOMWindow::innerWidth() const {
-  if (!GetFrame())
+  LocalFrame* frame = GetFrame();
+  if (!frame)
     return 0;
 
-  return AdjustForAbsoluteZoom::AdjustInt(GetViewportSize().width(),
-                                          GetFrame()->LayoutZoomFactor());
+  int width = AdjustForAbsoluteZoom::AdjustInt(GetViewportSize().width(),
+                                               frame->LayoutZoomFactor());
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (frame->IsMainFrame() &&
+      !cfg.IsSpoofingDisabled(
+          ungoogled::fingerprint::SpoofingFeature::kScreen) &&
+      cfg.has_screen_size_override()) {
+    if (Page* page = frame->GetPage()) {
+      ChromeClient& chrome_client = page->GetChromeClient();
+      int raw_outer = 0;
+      if (page->GetSettings().GetReportScreenSizeInPhysicalPixelsQuirk()) {
+        raw_outer = static_cast<int>(
+            lroundf(chrome_client.RootWindowRect(*frame).width() *
+                    chrome_client.GetScreenInfo(*frame).device_scale_factor));
+      } else {
+        raw_outer = chrome_client.RootWindowRect(*frame).width();
+      }
+      int spoofed_outer = std::min(raw_outer, cfg.screen_width());
+      if (raw_outer > spoofed_outer) {
+        int chrome_ui = std::max(0, raw_outer - width);
+        width = std::min(width, std::max(0, spoofed_outer - chrome_ui));
+      } else if (spoofed_outer > 0 && width > spoofed_outer) {
+        width = spoofed_outer;
+      }
+    }
+  }
+  return width;
 }
 
 int LocalDOMWindow::screenX() const {

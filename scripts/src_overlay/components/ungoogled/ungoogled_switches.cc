@@ -54,6 +54,9 @@ const char kFingerprintTimezone[] = "timezone";
 // Specify the spoofed WebRTC public IP (e.g., matching the active proxy exit IP)
 const char kFingerprintWebrtcIp[] = "fingerprint-webrtc-ip";
 
+// Specify navigator.maxTouchPoints and touchscreen pointer capability (0..20)
+const char kFingerprintMaxTouchPoints[] = "fingerprint-max-touch-points";
+
 // Opt-in strict stealth mode for CDP Runtime agent
 const char kStealthCdp[] = "stealth-cdp";
 

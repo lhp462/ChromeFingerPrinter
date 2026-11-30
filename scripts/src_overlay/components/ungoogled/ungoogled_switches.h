@@ -28,6 +28,7 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintPlatformVersion[];
 COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocation[];
 COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTimezone[];
 COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebrtcIp[];
+COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMaxTouchPoints[];
 COMPONENT_EXPORT(UNGOOGLED) extern const char kStealthCdp[];
 }
 

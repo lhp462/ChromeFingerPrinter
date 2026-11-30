@@ -43,30 +43,42 @@ const PRESETS = {
     label: 'macOS M3 Pro',
     platform: 'macos', platformVersion: '27.0.0', brand: 'Chrome',
     hardwareConcurrency: 12, screenWidth: 1512, screenHeight: 982, deviceScaleFactor: 2,
+    maxTouchPoints: 0,
     timezone: 'Asia/Shanghai', lang: 'zh-CN', acceptLang: 'zh-CN,zh,en-US,en',
   },
   'macos-m4': {
     label: 'macOS M4 · 美西',
     platform: 'macos', platformVersion: '26.4.1', brand: 'Chrome',
     hardwareConcurrency: 10, screenWidth: 1728, screenHeight: 1117, deviceScaleFactor: 2,
+    maxTouchPoints: 0,
     timezone: 'America/Los_Angeles', lang: 'en-US', acceptLang: 'en-US,en',
   },
   'win11-chrome': {
     label: 'Windows 11 · Chrome',
     platform: 'windows', platformVersion: '19.0.0', brand: 'Chrome',
     hardwareConcurrency: 8, screenWidth: 1920, screenHeight: 1080, deviceScaleFactor: 1,
+    maxTouchPoints: 0,
     timezone: 'America/New_York', lang: 'en-US', acceptLang: 'en-US,en',
   },
   'win11-edge': {
     label: 'Windows 11 · Edge',
     platform: 'windows', platformVersion: '19.0.0', brand: 'Edge',
     hardwareConcurrency: 12, screenWidth: 2560, screenHeight: 1440, deviceScaleFactor: 1.25,
+    maxTouchPoints: 0,
     timezone: 'Europe/London', lang: 'en-GB', acceptLang: 'en-GB,en',
+  },
+  'win11-touch': {
+    label: 'Windows 11 触屏笔记本 (Touch + Touchpad)',
+    platform: 'windows', platformVersion: '19.0.0', brand: 'Chrome',
+    hardwareConcurrency: 12, screenWidth: 1920, screenHeight: 1080, deviceScaleFactor: 1.25,
+    maxTouchPoints: 10,
+    timezone: 'Asia/Shanghai', lang: 'zh-CN', acceptLang: 'zh-CN,zh,en-US,en',
   },
   'linux-chrome': {
     label: 'Linux · Chrome',
     platform: 'linux', platformVersion: '6.14.0', brand: 'Chrome',
     hardwareConcurrency: 8, screenWidth: 1920, screenHeight: 1080, deviceScaleFactor: 1,
+    maxTouchPoints: 0,
     timezone: 'UTC', lang: 'en-US', acceptLang: 'en-US,en',
   },
 };
@@ -259,6 +271,9 @@ function lintProfile(p) {
   }
   if (p.timezone && p.timezone.startsWith('America/') && p.lang && p.lang.startsWith('zh')) {
     warns.push('时区为美洲但界面语言为中文，跨区场景下建议保持时区与语言一致。');
+  }
+  if (p.platform === 'macos' && Number(p.maxTouchPoints) > 0) {
+    warns.push('macOS 设备不存在触控屏，建议将触控点数设为「自动」或「0 点」。');
   }
   if ((Number(p.screenWidth) > 0 && Number(p.screenHeight) === 0) ||
       (Number(p.screenHeight) > 0 && Number(p.screenWidth) === 0)) {
@@ -1145,6 +1160,7 @@ function readFormProfile() {
     screenWidth: Number(fd.get('screenWidth') || 0),
     screenHeight: Number(fd.get('screenHeight') || 0),
     deviceScaleFactor: Number(fd.get('deviceScaleFactor') || 0),
+    maxTouchPoints: fd.get('maxTouchPoints') === null ? -1 : Number(fd.get('maxTouchPoints')),
     timezone: fd.get('timezone'),
     lang: fd.get('lang'),
     acceptLang: fd.get('acceptLang'),
@@ -1194,6 +1210,7 @@ function openProfileDrawer(profile = null) {
         screenWidth: 1920,
         screenHeight: 1080,
         deviceScaleFactor: 1,
+        maxTouchPoints: -1,
         timezone: 'Asia/Shanghai',
         lang: 'zh-CN',
         acceptLang: 'zh-CN,zh,en-US,en',
@@ -1217,6 +1234,7 @@ function openProfileDrawer(profile = null) {
         screenWidth: 1512,
         screenHeight: 982,
         deviceScaleFactor: 2,
+        maxTouchPoints: -1,
         timezone: 'Asia/Shanghai',
         lang: 'zh-CN',
         acceptLang: 'zh-CN,zh,en-US,en',
@@ -1232,12 +1250,12 @@ function openProfileDrawer(profile = null) {
   for (const key of [
     'id', 'name', 'group', 'color', 'notes', 'fingerprint', 'platform',
     'platformVersion', 'brand', 'brandVersion', 'hardwareConcurrency',
-    'screenWidth', 'screenHeight', 'deviceScaleFactor', 'timezone',
+    'screenWidth', 'screenHeight', 'deviceScaleFactor', 'maxTouchPoints', 'timezone',
     'lang', 'acceptLang', 'location', 'proxyServer', 'webrtcMode',
     'webrtcPublicIp', 'startupUrl', 'customArgs',
   ]) {
     const el = form.querySelector(`[name="${key}"]`);
-    if (el) el.value = defaults[key] ?? '';
+    if (el) el.value = key === 'maxTouchPoints' ? String(defaults.maxTouchPoints ?? -1) : (defaults[key] ?? '');
   }
 
   const disabledSet = new Set(defaults.disableSpoofing || []);
