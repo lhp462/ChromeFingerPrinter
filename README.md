@@ -94,15 +94,15 @@ cd ChromeFingerPrinter
   > **SHA-256 校验值**：`b7994748d92550e5f8242f74e310a7b97ff51576ac3b5f5a288292b99a88af89`
 
 - **macOS Apple Silicon 用户（直接下载预编译版，免编译，仅支持 M1–M4 `arm64`）**：
-  1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.3 MB，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
+  1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.29 MB，包含最新全部 68 个 C++ 覆盖补丁与跨系统修复，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
   2. 将压缩包解压到仓库根目录（推荐 `ChromeFingerPrinter/chrome-macos-arm64/Chromium.app`，嵌套解压目录亦可自动识别）。
   3. **首次在另一台 Mac 上使用务必清除 Gatekeeper 下载隔离标记**（否则点击「启动」会被 macOS 静默 `SIGKILL` 拦截导致无窗口弹出）：
      ```bash
      xattr -cr chrome-macos-arm64/Chromium.app
      ```
-  4. 也可拖入 `/Applications/Chromium.app` 或在 WebUI **「内核与全局设置」** 中直接填入 `.app` 路径；如需在 macOS 上获取包含本仓库最新 C++ 审计修复的二进制，可在 Mac 宿主机执行 `./scripts/build-macos-arm64.sh overlay && ./scripts/build-macos-arm64.sh compile && ./scripts/build-macos-arm64.sh package` 增量编译并重新打包。
+  4. 也可拖入 `/Applications/Chromium.app` 或在 WebUI **「内核与全局设置」** 中直接填入 `.app` 路径；如需自行增量编译并重新打包，可在 Mac 宿主机执行 `./scripts/build-macos-arm64.sh overlay && JOBS=3 ./scripts/build-macos-arm64.sh compile && ./scripts/build-macos-arm64.sh package`。
 
-  > **SHA-256 校验值**：`596c574b1b119e5c2402fdecca8754f5eb7d2d00c52167f222f0cc3903544f75`
+  > **SHA-256 校验值**：`dc481824dd0f0e48b05befa13b7af513b34a45a3e75787e32d3f892a850ff5be`
 
 ### 第 2 步：启动 WebUI 管理台
 
