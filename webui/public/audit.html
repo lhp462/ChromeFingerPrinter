@@ -638,18 +638,19 @@
         const isP3 = window.matchMedia('(color-gamut: p3)').matches;
         const gamutOk = plat.includes('mac') ? true : (!isP3 && screen.colorDepth === 24);
         const touchPts = navigator.maxTouchPoints || 0;
+        const onTouchStart = 'ontouchstart' in window;
         const pointerFine = window.matchMedia('(pointer: fine)').matches;
         const anyFine = window.matchMedia('(any-pointer: fine)').matches;
         const anyCoarse = window.matchMedia('(any-pointer: coarse)').matches;
-        // On macOS: always 0 touch + fine pointer only.
-        // On Win/Linux touch devices: allow laptop (pointer:fine + any-pointer:coarse) OR 2-in-1 tablet mode (pointer:coarse + !anyFine).
+        // On macOS: always 0 touch + fine pointer only + no ontouchstart.
+        // On Win/Linux touch devices: allow laptop (pointer:fine + any-pointer:coarse) OR 2-in-1 tablet mode (pointer:coarse + !anyFine), with ontouchstart present.
         const touchOk = plat.includes('mac')
-          ? (touchPts === 0 && pointerFine && !anyCoarse)
-          : (touchPts > 0 ? (anyCoarse && (pointerFine || !anyFine)) : (pointerFine && !anyCoarse));
+          ? (touchPts === 0 && !onTouchStart && pointerFine && !anyCoarse)
+          : (touchPts > 0 ? (onTouchStart && anyCoarse && (pointerFine || !anyFine)) : (!onTouchStart && pointerFine && !anyCoarse));
         const ok = wOk && hOk && dprOk && gamutOk && touchOk;
         add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域 / 触控指针一致', ok ? 'PASS' : 'FAIL',
-          `device-width(${screen.width}px)=${wOk}, device-height(${screen.height}px)=${hOk}, dpr(${window.devicePixelRatio}dppx)=${dprOk}, colorDepth=${screen.colorDepth}, color-gamut:p3=${isP3}\nmaxTouchPoints=${touchPts}, pointer:fine=${pointerFine}, any-pointer:coarse=${anyCoarse} (touchOk=${touchOk})`,
-          { wOk, hOk, dprOk, gamutOk, isP3, colorDepth: screen.colorDepth, touchPts, pointerFine, anyCoarse, touchOk });
+          `device-width(${screen.width}px)=${wOk}, device-height(${screen.height}px)=${hOk}, dpr(${window.devicePixelRatio}dppx)=${dprOk}, colorDepth=${screen.colorDepth}, color-gamut:p3=${isP3}\nmaxTouchPoints=${touchPts}, ontouchstart=${onTouchStart}, pointer:fine=${pointerFine}, any-pointer:coarse=${anyCoarse} (touchOk=${touchOk})`,
+          { wOk, hOk, dprOk, gamutOk, isP3, colorDepth: screen.colorDepth, touchPts, onTouchStart, pointerFine, anyCoarse, touchOk });
       } catch (e) {
         add('M7-matchMedia', 'CSS matchMedia 与 JS screen / DPR / 色域 / 触控指针一致', 'FAIL', String(e));
       }
@@ -680,8 +681,9 @@
         const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
         const exts = gl ? (gl.getSupportedExtensions() || []) : [];
         const astcLeak = exts.includes('WEBGL_compressed_texture_astc') || exts.includes('WEBGL_compressed_texture_etc');
-        // NV_shader_noperspective_interpolation & OVR_multiview2 never exist on Apple Silicon Metal (native or spoofed)
-        const nonMetalExts = ['NV_shader_noperspective_interpolation', 'OVR_multiview2'];
+        // OVR_multiview2 never exists on Apple Silicon ANGLE Metal (native or spoofed).
+        // Note: NV_shader_noperspective_interpolation IS natively exposed on Chromium 148 ANGLE Metal (DisplayMtl.mm:1036).
+        const nonMetalExts = ['OVR_multiview2'];
         const nonMetalLeak = nonMetalExts.filter((e) => exts.includes(e));
         const linuxNvLeak = exts.includes('NV_shader_noperspective_interpolation') && !/nvidia/i.test(webglRenderer);
         let ok = true;
@@ -800,23 +802,28 @@
         const localYaHei = await testLocalFace('Microsoft YaHei');
         const localSegoe = await testLocalFace('Segoe UI');
         const localPingFang = await testLocalFace('PingFang SC');
+        const localPingFangPs = await testLocalFace('PingFangSC-Regular');
+        const localArial = await testLocalFace('Arial');
         ctx.font = '72px system-ui'; const wSystemUi = ctx.measureText(txt).width;
+        ctx.font = '72px BlinkMacSystemFont'; const wBlinkMac = ctx.measureText(txt).width;
         ctx.font = '72px -apple-system'; const wAppleSys = ctx.measureText(txt).width;
         ctx.font = '72px "Menlo", monospace'; const wMenlo = ctx.measureText(txt).width;
         ctx.font = '72px "Monaco", monospace'; const wMonaco = ctx.measureText(txt).width;
+        // Real macOS Chrome (Blink) aliases ONLY BlinkMacSystemFont -> system-ui (NOT -apple-system, which is Safari/WebKit-only).
+        const blinkMacMatch = Math.abs(wBlinkMac - wSystemUi) < 0.01;
         const appleSysMatch = Math.abs(wAppleSys - wSystemUi) < 0.01;
         const linuxHasCore = hasFont('Ubuntu') || hasFont('DejaVu Sans') || hasFont('Liberation Sans');
         let ok = true;
         if (plat.includes('win')) {
-          ok = macPresent.length === 0 && winEssPresent.length === winEssential.length && localSegoe && !localPingFang;
+          ok = macPresent.length === 0 && winEssPresent.length === winEssential.length && localSegoe && !localPingFang && !localPingFangPs && !blinkMacMatch && !appleSysMatch;
         } else if (plat.includes('linux')) {
-          ok = macPresent.length === 0 && winPresent.length === 0 && linuxHasCore && !localPingFang && !localYaHei && !localSegoe;
+          ok = macPresent.length === 0 && winPresent.length === 0 && linuxHasCore && !localPingFang && !localPingFangPs && !localYaHei && !localSegoe && !localArial && !blinkMacMatch && !appleSysMatch;
         } else if (plat.includes('mac')) {
-          ok = macPresent.length >= 4 && winPresent.length === 0 && !localYaHei && !localSegoe && appleSysMatch;
+          ok = macPresent.length >= 4 && winPresent.length === 0 && !localYaHei && !localSegoe && localPingFangPs && !localPingFang && blinkMacMatch && !appleSysMatch;
         }
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', ok ? 'PASS' : 'FAIL',
-          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Segoe UI=${localSegoe}, Microsoft YaHei=${localYaHei}, PingFang SC=${localPingFang}\n-apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)} vs ${wSystemUi.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
-          { plat, macPresent, winPresent, localSegoe, localYaHei, localPingFang, appleSysMatch, wMenlo, wMonaco });
+          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Segoe UI=${localSegoe}, Microsoft YaHei=${localYaHei}, PingFangSC-Regular=${localPingFangPs}, PingFang SC=${localPingFang}, Arial=${localArial}\nBlinkMacSystemFont===system-ui: ${blinkMacMatch} (${wBlinkMac.toFixed(2)} vs ${wSystemUi.toFixed(2)}), -apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
+          { plat, macPresent, winPresent, localSegoe, localYaHei, localPingFang, localPingFangPs, localArial, blinkMacMatch, appleSysMatch, wMenlo, wMonaco });
       } catch (e) {
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', 'FAIL', String(e));
       }
@@ -897,7 +904,7 @@
         sysColorEl.remove();
         const sysColorOk = plat.includes('mac')
           ? (highlightBg !== 'rgb(0, 120, 212)')
-          : (highlightBg !== 'rgb(179, 215, 255)');
+          : (highlightBg !== 'rgb(179, 215, 255)' && highlightBg !== 'rgba(128, 188, 254, 0.6)');
 
         let batteryOk = true;
         let batteryStr = 'n/a';

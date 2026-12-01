@@ -625,11 +625,14 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
         ButtonFace: colorOf('ButtonFace'),
       },
       maxTouchPoints: navigator.maxTouchPoints,
+      ontouchstartInWindow: 'ontouchstart' in window,
       pointerFine: matchMedia('(pointer: fine)').matches,
       anyPointerCoarse: matchMedia('(any-pointer: coarse)').matches,
       outerGeInner: window.outerWidth >= window.innerWidth && window.outerHeight >= window.innerHeight,
       caseInsensitiveArialMatch: w('"Arial", monospace') === w('"arial", monospace'),
+      blinkMacEqSystemUi: w('BlinkMacSystemFont') === w('system-ui'),
       appleSysEqSystemUi: w('-apple-system') === w('system-ui'),
+      systemUiEqSegoeUi: w('system-ui') === w('"Segoe UI", monospace'),
     };
   }
 
@@ -684,6 +687,12 @@ function assertReport(name, report, expectations) {
       check(report.webgpuDeep.infoMatches === true, 'WebGPU adapter.info !== device.adapterInfo');
       if (expectations.platform !== 'macos') {
         check(report.webgpuDeep.adapterHasAstc === false, 'non-macOS exposed WebGPU ASTC');
+      } else if (report.webgpuDeep.adapterInfo?.vendor === 'apple') {
+        check(
+          report.webgpuDeep.adapterInfo?.subgroupMinSize === 32 &&
+            report.webgpuDeep.adapterInfo?.subgroupMaxSize === 32,
+          `Apple Silicon WebGPU subgroup mismatch: ${report.webgpuDeep.adapterInfo?.subgroupMinSize}..${report.webgpuDeep.adapterInfo?.subgroupMaxSize}`
+        );
       }
     }
     check(report.clientRectsDeep?.elVsClientRect0 === true && report.clientRectsDeep?.elVsRange === true, 'ClientRects mismatch');
@@ -691,14 +700,35 @@ function assertReport(name, report, expectations) {
     check(report.crossOsHardening?.outerGeInner === true, 'outerWidth/Height < innerWidth/Height');
     check(report.crossOsHardening?.caseInsensitiveArialMatch === true, 'case-insensitive Arial lookup failed');
     if (expectations.platform === 'macos') {
-      check(report.crossOsHardening?.maxTouchPoints === 0 && report.crossOsHardening?.anyPointerCoarse === false, 'macOS leaked touch');
-      check(report.crossOsHardening?.appleSysEqSystemUi === true, '-apple-system !== system-ui on macOS');
+      check(report.crossOsHardening?.maxTouchPoints === 0 && report.crossOsHardening?.ontouchstartInWindow === false && report.crossOsHardening?.anyPointerCoarse === false, 'macOS leaked touch');
+      check(report.crossOsHardening?.blinkMacEqSystemUi === true, 'BlinkMacSystemFont !== system-ui on macOS');
+      check(report.crossOsHardening?.appleSysEqSystemUi === false, '-apple-system unexpectedly aliased to system-ui on macOS Chrome');
       check(report.crossOsHardening?.sysColors?.Highlight !== 'rgb(0, 120, 212)', 'macOS leaked Windows Fluent Blue Highlight');
       check(report.crossOsHardening?.sysColors?.SelectedItem !== 'rgb(0, 120, 212)', 'macOS leaked Windows SelectedItem');
-      check(report.fontSleuthing?.localFontFaceLoaded?.['PingFang SC'] === true && report.fontSleuthing?.localFontFaceLoaded?.['Segoe UI'] === false, 'macOS font isolation failed');
+      check(
+        report.fontSleuthing?.localFontFaceLoaded?.['PingFangSC-Regular'] === true &&
+          report.fontSleuthing?.localFontFaceLoaded?.['PingFang SC'] === false &&
+          report.fontSleuthing?.localFontFaceLoaded?.['Menlo-Regular'] === true &&
+          report.fontSleuthing?.localFontFaceLoaded?.['Menlo'] === false &&
+          report.fontSleuthing?.localFontFaceLoaded?.['Segoe UI'] === false,
+        'macOS font isolation failed'
+      );
     } else if (expectations.platform === 'windows') {
-      check(report.fontSleuthing?.localFontFaceLoaded?.['Segoe UI'] === true && report.fontSleuthing?.localFontFaceLoaded?.['PingFang SC'] === false, 'Windows font isolation failed');
-      check(report.crossOsHardening?.sysColors?.Highlight !== 'rgb(179, 215, 255)', 'Windows leaked macOS Highlight');
+      check(
+        report.fontSleuthing?.localFontFaceLoaded?.['Segoe UI'] === true &&
+          report.fontSleuthing?.localFontFaceLoaded?.['PingFang SC'] === false &&
+          report.fontSleuthing?.localFontFaceLoaded?.['PingFangSC-Regular'] === false,
+        'Windows font isolation failed'
+      );
+      check(report.crossOsHardening?.blinkMacEqSystemUi === false && report.crossOsHardening?.appleSysEqSystemUi === false, 'Windows leaked macOS system font alias');
+      if (!IS_WIN) {
+        check(report.crossOsHardening?.systemUiEqSegoeUi === true, 'Windows system-ui !== Segoe UI (leaked host system-ui)');
+      }
+      check(
+        report.crossOsHardening?.sysColors?.Highlight !== 'rgb(179, 215, 255)' &&
+          report.crossOsHardening?.sysColors?.Highlight !== 'rgba(128, 188, 254, 0.6)',
+        'Windows leaked macOS Highlight'
+      );
     }
     if (expectations.expectedWebrtcIp) {
       const hasSpoof = (report.webrtcDeep?.sdpSrflxLines || []).some((l) => l.includes(expectations.expectedWebrtcIp));

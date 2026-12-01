@@ -27,8 +27,11 @@
 
 #include <tuple>
 
+#include "base/location.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/ungoogled/fingerprint_config.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/platform.h"
@@ -154,6 +157,15 @@ void SpeechSynthesis::OnSetVoiceList(
     Vector<mojom::blink::SpeechSynthesisVoicePtr> mojom_voices) {
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (cfg.has_platform_override() && cfg.platform() != cfg.host_platform()) {
+    if (cfg.platform() == "linux") {
+      voice_list_.clear();
+      return;
+    }
+    // Avoid firing duplicate voiceschanged events if already populated by the
+    // async timer or an earlier Mojo callback.
+    if (!voice_list_.empty()) {
+      return;
+    }
     PopulateSpoofedVoices(cfg.platform(), voice_list_);
     if (!voice_list_.empty()) {
       VoicesDidChange();
@@ -171,12 +183,13 @@ void SpeechSynthesis::OnSetVoiceList(
 const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (cfg.has_platform_override() && cfg.platform() != cfg.host_platform()) {
-    if (voice_list_.empty() &&
-        (cfg.platform() == "windows" || cfg.platform() == "macos")) {
-      PopulateSpoofedVoices(cfg.platform(), voice_list_);
-    } else if (cfg.platform() == "linux") {
+    if (cfg.platform() == "linux") {
       voice_list_.clear();
+      return voice_list_;
     }
+    // Kick off async initialization (matching real Chrome where the first
+    // synchronous getVoices() returns [] and populates via voiceschanged).
+    std::ignore = TryEnsureMojomSynthesis();
     return voice_list_;
   }
   // Kick off initialization here to ensure voice list gets populated.
@@ -482,6 +495,20 @@ mojom::blink::SpeechSynthesis* SpeechSynthesis::TryEnsureMojomSynthesis() {
 
   mojom_synthesis_->AddVoiceListObserver(receiver_.BindNewPipeAndPassRemote(
       window->GetTaskRunner(TaskType::kMiscPlatformAPI)));
+
+  // In cross-OS spoof mode, guarantee prompt async voice population even in
+  // headless environments where the host TTS service may respond slowly.
+  const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
+  if (cfg.has_platform_override() && cfg.platform() != cfg.host_platform() &&
+      (cfg.platform() == "windows" || cfg.platform() == "macos")) {
+    window->GetTaskRunner(TaskType::kMiscPlatformAPI)
+        ->PostDelayedTask(
+            FROM_HERE,
+            blink::BindOnce(&SpeechSynthesis::OnSetVoiceList,
+                            WrapWeakPersistent(this),
+                            Vector<mojom::blink::SpeechSynthesisVoicePtr>()),
+            base::Milliseconds(15));
+  }
   return mojom_synthesis_.get();
 }
 

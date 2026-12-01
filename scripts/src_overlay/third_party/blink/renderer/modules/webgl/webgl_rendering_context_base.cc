@@ -3670,23 +3670,18 @@ bool WebGLRenderingContextBase::ExtensionSupportedAndAllowed(
       }
     }
     // When spoofing Apple Silicon macOS (ANGLE Metal) on Windows/Linux
-    // (D3D11/Vulkan/OpenGL), hide vendor/desktop extensions not exposed on
-    // macOS Metal so WebGL extension enumeration matches real macOS Chrome.
+    // (D3D11/Vulkan/OpenGL), hide extensions not exposed by real ANGLE Metal.
+    // Note: Chromium 148 ANGLE Metal natively exposes NV_shader_noperspective_interpolation,
+    // WEBGL_polygon_mode, WEBGL_clip_cull_distance, EXT_clip_control,
+    // EXT_conservative_depth, EXT_depth_clamp, WEBGL_blend_func_extended,
+    // WEBGL_stencil_texturing, and WEBGL_render_shared_exponent (DisplayMtl.mm);
+    // only OVR_multiview2 is absent on macOS Metal.
     if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kGpu) &&
         cfg.platform() == "macos" && cfg.host_platform() != "macos") {
       const char* ext_name = tracker->ExtensionName();
       if (ext_name) {
         std::string_view sv(ext_name);
-        if (sv == "NV_shader_noperspective_interpolation" ||
-            sv == "OVR_multiview2" ||
-            sv == "WEBGL_polygon_mode" ||
-            sv == "WEBGL_clip_cull_distance" ||
-            sv == "EXT_clip_control" ||
-            sv == "EXT_conservative_depth" ||
-            sv == "EXT_depth_clamp" ||
-            sv == "WEBGL_blend_func_extended" ||
-            sv == "WEBGL_stencil_texturing" ||
-            sv == "WEBGL_render_shared_exponent") {
+        if (sv == "OVR_multiview2") {
           return false;
         }
       }

@@ -586,14 +586,18 @@ Color LayoutTheme::SystemColor(CSSValueID css_value_id,
       const bool is_dark =
           color_scheme == mojom::blink::ColorScheme::kDark;
       if (cfg.platform() == "macos") {
+        // Match real macOS Chromium 148 system colors (measured on native macOS).
         switch (css_value_id) {
           case CSSValueID::kHighlight:
+            return is_dark ? Color::FromRGBA32(0xCCB3D7FF)
+                           : Color::FromRGBA32(0x9980BCFE);
           case CSSValueID::kSelecteditem:
-            return is_dark ? Color::FromRGBA32(0xFF3F638B)
+            return is_dark ? Color::FromRGBA32(0xFF99C8FF)
                            : Color::FromRGBA32(0xFFB3D7FF);
           case CSSValueID::kHighlighttext:
+            return Color::kBlack;
           case CSSValueID::kSelecteditemtext:
-            return is_dark ? Color::kWhite : Color::kBlack;
+            return is_dark ? Color::FromRGBA32(0xFF3B3B3B) : Color::kBlack;
           case CSSValueID::kButtonface:
           case CSSValueID::kButtonhighlight:
           case CSSValueID::kButtonshadow:

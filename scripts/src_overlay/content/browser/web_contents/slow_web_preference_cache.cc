@@ -203,12 +203,16 @@ bool SlowWebPreferenceCache::Update() {
         } else {
           // Matches Windows touchscreen laptop (touchscreen + Precision
           // Touchpad / mouse): fine primary pointer, fine|coarse available
-          // pointers, hover-capable primary/available hover.
+          // pointers, hover-capable primary/available hover, and TouchEvent
+          // feature detection enabled (`'ontouchstart' in window === true`).
           available_pointer_types_ =
               ui::POINTER_TYPE_FINE | ui::POINTER_TYPE_COARSE;
           primary_pointer_type_ = blink::mojom::PointerType::kPointerFineType;
           available_hover_types_ = ui::HOVER_TYPE_HOVER;
           primary_hover_type_ = blink::mojom::HoverType::kHoverHoverType;
+          if (!command_line.HasSwitch(switches::kTouchEventFeatureDetection)) {
+            touch_event_feature_detection_enabled_ = true;
+          }
         }
       } else if (fp_cfg.platform() == "macos" &&
                  (fp_cfg.has_platform_override() || fp_cfg.enabled())) {

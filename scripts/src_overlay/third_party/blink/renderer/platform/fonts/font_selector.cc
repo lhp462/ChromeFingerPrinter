@@ -73,27 +73,42 @@ AtomicString FontSelector::FamilyNameFromSettings(
   const auto& fp_cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (fp_cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kFont) &&
       fp_cfg.platform() != fp_cfg.host_platform()) {
-    // Remap all generic CSS font families to cross-platform universal faces
-    // when emulating another OS so macOS/Windows/Linux host defaults (e.g.
-    // Helvetica, Menlo, Consolas, Monospace) are never blocked by font_cache.cc
-    // and collapsed to Times/LastResort.
-    if (font_description.GenericFamily() == FontDescription::kStandardFamily ||
-        font_description.GenericFamily() == FontDescription::kWebkitBodyFamily ||
-        generic_family_name == font_family_names::kSerif ||
-        generic_family_name == font_family_names::kWebkitStandard) {
-      return AtomicString("Times New Roman");
-    }
-    if (generic_family_name == font_family_names::kSansSerif) {
-      return AtomicString("Arial");
-    }
-    if (generic_family_name == font_family_names::kMonospace) {
-      return AtomicString("Courier New");
-    }
-    if (generic_family_name == font_family_names::kCursive) {
-      return AtomicString("Comic Sans MS");
-    }
-    if (generic_family_name == font_family_names::kFantasy) {
-      return AtomicString("Impact");
+    // Remap generic CSS font families to target-OS-appropriate faces when
+    // emulating another OS so host defaults are never leaked or collapsed.
+    if (fp_cfg.platform() == "linux") {
+      if (font_description.GenericFamily() == FontDescription::kStandardFamily ||
+          font_description.GenericFamily() == FontDescription::kWebkitBodyFamily ||
+          generic_family_name == font_family_names::kSerif ||
+          generic_family_name == font_family_names::kWebkitStandard ||
+          generic_family_name == font_family_names::kFantasy) {
+        return AtomicString("DejaVu Serif");
+      }
+      if (generic_family_name == font_family_names::kSansSerif ||
+          generic_family_name == font_family_names::kCursive) {
+        return AtomicString("DejaVu Sans");
+      }
+      if (generic_family_name == font_family_names::kMonospace) {
+        return AtomicString("DejaVu Sans Mono");
+      }
+    } else {
+      if (font_description.GenericFamily() == FontDescription::kStandardFamily ||
+          font_description.GenericFamily() == FontDescription::kWebkitBodyFamily ||
+          generic_family_name == font_family_names::kSerif ||
+          generic_family_name == font_family_names::kWebkitStandard) {
+        return AtomicString("Times New Roman");
+      }
+      if (generic_family_name == font_family_names::kSansSerif) {
+        return AtomicString("Arial");
+      }
+      if (generic_family_name == font_family_names::kMonospace) {
+        return AtomicString("Courier New");
+      }
+      if (generic_family_name == font_family_names::kCursive) {
+        return AtomicString("Comic Sans MS");
+      }
+      if (generic_family_name == font_family_names::kFantasy) {
+        return AtomicString("Impact");
+      }
     }
   }
   UScriptCode script = font_description.GetScript();

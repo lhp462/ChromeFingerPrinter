@@ -147,14 +147,20 @@ GPUAdapter::GPUAdapter(
         !cfg.IsSpoofingDisabled(ungoogled::fingerprint::SpoofingFeature::kGpu)) {
       if (cfg.platform() == "macos" && cfg.host_platform() != "macos") {
         // Prevent Windows/Linux D3D12/Vulkan host metadata and subgroup bounds
-        // from leaking when spoofing Apple Silicon Metal.
+        // from leaking when spoofing macOS Metal. Per Dawn PhysicalDeviceMTL.mm,
+        // all Apple Silicon GPUs report 32..32; non-Apple Metal GPUs report 4..64.
         d3d_shader_model_ = 0;
         vk_driver_version_ = 0;
-        subgroup_min_size_ = 4;
-        subgroup_max_size_ = 32;
+        if (vendor_ == "apple") {
+          subgroup_min_size_ = 32;
+          subgroup_max_size_ = 32;
+        } else {
+          subgroup_min_size_ = 4;
+          subgroup_max_size_ = 64;
+        }
       } else if (cfg.platform() != "macos" && cfg.host_platform() == "macos") {
-        // Prevent Apple Silicon subgroupMinSize=4 from leaking when spoofing
-        // Windows/Linux desktop GPUs on macOS.
+        // Prevent Apple Silicon subgroup bounds (32..32) from leaking when
+        // spoofing Windows/Linux Intel/AMD desktop GPUs on macOS.
         if (vendor_ == "nvidia") {
           subgroup_min_size_ = 32;
           subgroup_max_size_ = 32;
