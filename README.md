@@ -86,12 +86,12 @@ cd ChromeFingerPrinter
 ```
 
 - **Windows 用户（直接下载预编译版，免编译，可在任意 64 位 Windows 10/11 电脑直接运行）**：
-  1. **注意：`git clone` 仅包含控制面与补丁源码，不包含 175 MB 浏览器本体**。请先前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-win64.zip`（175.4 MB，静态 CRT 免安装，内含全部 76 个运行文件，请勿只单独复制 `chrome.exe`）。
+  1. **注意：`git clone` 仅包含控制面与补丁源码，不包含 175 MB 浏览器本体**。请先前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-win64.zip`（175.39 MB，包含最新全部 68 个 C++ 覆盖补丁与跨系统修复，静态 CRT 免安装，内含全部 76 个运行文件，请勿只单独复制 `chrome.exe`）。
   2. **解除 Windows 下载锁定**（避免 SmartScreen / Defender 拦截）：右键压缩包 → **属性** → 勾选 **「解除锁定 (Unblock)」** 后确定（或解压后在 PowerShell 执行 `Unblock-File -Path .\chrome-win64\*`）。
   3. 将压缩包**完整解压**到仓库根目录（推荐路径 `ChromeFingerPrinter\chrome-win64\chrome.exe`；若通过资源管理器「全部解压缩」生成嵌套目录如 `ChromeFingerPrinter-148.0.7778.215-win64\chrome-win64\chrome.exe`，新版 WebUI 同样会自动扫描识别）。
   4. 也可解压至任意目录，随后在 WebUI **「内核与全局设置」** 中填入 `chrome.exe` 或其所在目录路径（支持直接粘贴资源管理器带引号的路径）。
 
-  > **SHA-256 校验值**：`b7994748d92550e5f8242f74e310a7b97ff51576ac3b5f5a288292b99a88af89`
+  > **SHA-256 校验值**：`9e35401754e515287135e08ec36a5b49ae871bc4c241e60148a6948c590f8091`
 
 - **macOS Apple Silicon 用户（直接下载预编译版，免编译，仅支持 M1–M4 `arm64`）**：
   1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.29 MB，包含最新全部 68 个 C++ 覆盖补丁与跨系统修复，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
@@ -137,11 +137,11 @@ node webui/server.mjs
 | :--- | :--- |
 | **身份 / UA / Client Hints 全栈同步** | `navigator.userAgent`、`navigator.platform`、`navigator.userAgentData`（含高熵 `architecture` / `bitness` / `platformVersion` / `fullVersionList`）、HTTP `Sec-CH-UA*` / `Sec-CH-DPR` / `DPR` / `Device-Memory` 与 Web Worker、Iframe **100% 同步**；Edge 自定义版本号时同步对齐 `Chrome/<major>`；`Intl` 默认 Locale 与 `--lang` / `--accept-lang` 跨进程同步。 |
 | **Canvas 2D 确定性微扰 + 抗测谎** | 基于 `seed` 的稀疏边缘奇偶量化微扰，消除 `ImageEncoder` 冗余加噪路径并在 `CanvasAsyncBlobCreator` 回退路径透传去噪标记，保证 `getImageData`、`toDataURL`、`toBlob`、`OffscreenCanvas.convertToBlob`、`createImageBitmap` 重绘**位级一致且不发生二次加噪**；纯色区域 0 篡改；针对 CreepJS / BrowserScan 的 `putImageData` 已知像素回环测谎，**纯 `putImageData` 回读严格保持 0 字节差异**，一旦执行真实光栅绘制立即恢复确定性微扰。 |
-| **WebGL 1/2 & PBO 深度防护** | 内置跨平台自洽硬件库（Apple Silicon M1–M4 Metal、Windows D3D11 Intel/NVIDIA/AMD、Linux Mesa OpenGL，由 `scripts/gen_optimized_webgl_config.py` 生成）；WebGL2 `PIXEL_PACK_BUFFER`（`readPixels` → `getBufferSubData` / `copyBufferSubData` / 行切片）与 CPU `readPixels` **0 字节差异**；双向封堵 `WEBGL_debug_shaders` 中的 Metal 源码与 HLSL（`SV_Position`/`cbuffer`/`dx_Position`）泄露；跨 OS WebGL 扩展门控（伪装 Windows/Linux 隐藏 ASTC/ETC，伪装 Linux 隐藏 `NV_shader_noperspective_interpolation`/`OVR_multiview2`，伪装 macOS 过滤非 Metal 扩展）及可变 GL 状态保护。 |
-| **WebGPU 跨系统对齐** | `GPUAdapter.info` 与 `GPUDevice.adapterInfo` 严格一致；双向校准 `subgroupMinSize` / `subgroupMaxSize`（Windows/Linux → macOS 对齐 `4..32`；macOS → Windows/Linux 按 NVIDIA/AMD/Intel 反向对齐）并在 `requestDevice()` 强制钳制伪装上限；在 macOS 伪装 Windows/Linux 时屏蔽 `texture-compression-astc` / `etc2`；完整保留真实 WebGPU Compute Shader 执行能力。 |
-| **双向跨系统字体隔离** | 跨 OS 模拟时启用目标系统字体白名单并**大小写不敏感**阻断全部宿主机独占字体（解决 `'arial'` / `'segoe ui'` 大小写绕过）；全桌面平台统一泛族字体映射（`serif`/`sans-serif`/`monospace`/`cursive`/`fantasy`）；在 macOS 宿主机伪装 Windows/Linux 时阻止 `BlinkMacSystemFont` 重写为 `system-ui`；Windows 伪装 macOS 时 8 款 macOS 字体真实可测、4 款 Windows 字体 100% 不可见、`window.queryLocalFonts()` 零宿主机泄露且中文/Unicode 零方块缺字。 |
-| **Audio / ClientRects / 滚动条 / 系统色** | `OfflineAudioContext` 对 `ConstantSourceNode` 直流信号 0 篡改（抗测谎），真实音频波形注入基于 seed 的确定性微扰；实时 `AudioContext.baseLatency` 按目标 OS 对齐；移除 `Element::GetClientRects` 遗留 Bromite 双重缩放，`Element` 与 `Range` 严格数学自洽并保护 `position: fixed` 零点；跨 OS 滚动条（`ScrollbarThemeFluent` + `Aura` 伪装 macOS 强制 `0px`）与 CSS 系统色（`Highlight` / `HighlightText` / `SelectedItem` / `SelectedItemText` / `ButtonFace` / `AccentColor`）三系统双向对齐。 |
-| **屏幕 / 触控屏与触控板 / 色域 / 语音** | `screen`、`outerWidth/Height >= innerWidth/Height`、`CSS matchMedia`（`device-width` / `resolution` / `color-gamut` / `pointer` / `any-pointer` / `hover`）全链路一致；`--fingerprint-max-touch-points=<0..20>` 完整支持 **Windows 触屏/触控板笔记本**（`10` 点触控 + `pointer: fine` + `any-pointer: coarse`），伪装 macOS 自动归零；`speechSynthesis.getVoices()` 三系统双向隔离（Linux 静默抑制空列表触发）；Battery API 生命周期防泄露；Geolocation 原生响应 `--fingerprint-location` 并清除缓存旧坐标。 |
+| **WebGL 1/2 & PBO 深度防护** | 内置跨平台自洽硬件库（Apple Silicon M1–M4 Metal、Windows D3D11 Intel/NVIDIA/AMD、Linux Mesa OpenGL，由 `scripts/gen_optimized_webgl_config.py` 生成）；WebGL2 `PIXEL_PACK_BUFFER`（`readPixels` → `getBufferSubData` / `copyBufferSubData` / 行切片）与 CPU `readPixels` **0 字节差异**；双向封堵 `WEBGL_debug_shaders` 中的 Metal 源码与 HLSL（`SV_Position`/`cbuffer`/`dx_Position`）泄露；跨 OS WebGL 扩展严格对齐实机 ANGLE 行为（伪装 Windows/Linux 隐藏 ASTC/ETC，伪装 Linux 隐藏 `NV_shader_noperspective_interpolation`/`OVR_multiview2`，伪装 macOS 保留 ANGLE Metal 原生扩展并隐藏 `OVR_multiview2`）及可变 GL 状态保护。 |
+| **WebGPU 跨系统对齐** | `GPUAdapter.info` 与 `GPUDevice.adapterInfo` 严格一致；按 Dawn `PhysicalDeviceMTL.mm` 双向校准 `subgroupMinSize` / `subgroupMaxSize`（Apple Silicon Metal 对齐 `32..32`，非 Apple Metal 对齐 `4..64`；macOS → Windows/Linux 按 NVIDIA/AMD/Intel 反向对齐）并在 `requestDevice()` 强制钳制伪装上限；在 macOS 伪装 Windows/Linux 时屏蔽 `texture-compression-astc` / `etc2`；完整保留真实 WebGPU Compute Shader 执行能力。 |
+| **双向跨系统字体隔离** | 跨 OS 模拟时启用目标系统字体白名单并**大小写不敏感**阻断宿主机独占字体（解决 `'arial'`/`'segoe ui'` 大小写绕过）；按 seed 轮转规范槽位避免同族字体度量碰撞；模拟真实 macOS CoreText `@font-face local()` 语义（拒绝纯族名 `PingFang SC`/`Menlo`，放行 PostScript 名 `PingFangSC-Regular`/`Menlo-Regular`）且仅将 `BlinkMacSystemFont`（不含 Safari 专属 `-apple-system`）映射到 `system-ui`；Linux 伪装彻底隔离微软核心 Web 字体并将泛族映射至 `DejaVu`；跨 OS `system-ui` 定向到目标系统 UI 字体（杜绝 macOS 宿主机泄露 San Francisco），`window.queryLocalFonts()` 零宿主机泄露且中文/Unicode 零方块缺字。 |
+| **Audio / ClientRects / 滚动条 / 系统色** | `OfflineAudioContext` 对 `ConstantSourceNode` 直流信号 0 篡改（抗测谎），真实音频波形注入基于 seed 的确定性微扰；实时 `AudioContext.baseLatency` 按目标 OS 对齐；移除 `Element::GetClientRects` 遗留 Bromite 双重缩放，`Element` 与 `Range` 严格数学自洽并保护 `position: fixed` 零点；跨 OS 滚动条（`ScrollbarThemeFluent` + `Aura` 伪装 macOS 强制 `0px`）与真实 Chromium 148 CSS 系统色（`Highlight` / `HighlightText` / `SelectedItem` / `SelectedItemText` / `ButtonFace` / `AccentColor`）三系统双向对齐。 |
+| **屏幕 / 触控屏与触控板 / 色域 / 语音** | `screen`、`outerWidth/Height >= innerWidth/Height`、`CSS matchMedia`（`device-width` / `resolution` / `color-gamut` / `pointer` / `any-pointer` / `hover`）全链路一致；`--fingerprint-max-touch-points=<0..20>` 完整支持 **Windows 触屏/触控板笔记本**（`10` 点触控 + `'ontouchstart' in window === true` + `pointer: fine` + `any-pointer: coarse`），伪装 macOS 自动归零并关闭 `ontouchstart`；`speechSynthesis.getVoices()` 三系统双向隔离且对齐真实 Chrome 异步加载时序（首次同步返回 `[]` 后单次触发 `voiceschanged`）；Battery API 生命周期防泄露；Geolocation 原生响应 `--fingerprint-location` 并清除缓存旧坐标。 |
 | **V8 Inspector / CDP 隐蔽性** | V8 Inspector `value-mirror.cc` 在序列化 `Error` 时无副作用检测 `Error.prepareStackTrace`、拦截 `Proxy` 原型链与描述符错误回退，默认免疫 Brotector / Rebrowser 的 `console.debug(new Error())` 栈陷阱；Windows 与 macOS 均通过 `RendererMain` 早期初始化支持 `--stealth-cdp`。 |
 
 ---
@@ -312,14 +312,14 @@ node scripts/redteam-detect.mjs
 | **Brotector / Rebrowser CDP 陷阱** | 实时 CDP 连接下 `Error.stack` / `prepareStackTrace` / 对象 getter | `pass: true`（全部 `false`） | `pass: true`（全部 `false`） |
 | **Canvas 2D 高级测谎** | `putImageData` 回环 / 纯色 / `toDataURL` 重绘双加噪 / `createImageBitmap` | 全部 0 差异，`deterministic: true` | 全部 0 差异，`deterministic: true` |
 | **WebGL2 PBO & Offscreen** | PBO `getBufferSubData` vs CPU `readPixels` / 主线程与 Offscreen 渲染器一致 | `pboVsCpuDiffs: 0` · RTX 3060 D3D11 | `pboVsCpuDiffs: 0` · Apple M3 Pro Metal |
-| **WebGPU 深度对齐** | `adapter.info` === `device.adapterInfo` / ASTC / Compute Shader | `nvidia/ampere` (`32..128`) · `[7,10,13,16]` | `apple/metal-3` (`4..32`) · `[7,10,13,16]` |
-| **跨系统字体嗅探** | `@font-face { src: local(...) }` + DOM 宽度测量 | 4 款 Win 字体 `true`，8 款 Mac 字体 `false` | 8 款 Mac 字体 `true`，4 款 Win 字体 `false`；`baseMono(1008.14) ≠ baseSans(1088.02)`，`menlo(987.75)` / `pingFang(864)` 独立可区分，`consolas===baseMono`，`segoeUi===baseSans`，中文/Unicode 零方块缺字 |
+| **WebGPU 深度对齐** | `adapter.info` === `device.adapterInfo` / ASTC / Compute Shader | `nvidia/ampere` (`32..128`) · `[7,10,13,16]` | `apple/metal-3` (`32..32`) · `[7,10,13,16]` |
+| **跨系统字体嗅探** | `@font-face { src: local(...) }` + DOM 宽度测量 | 4 款 Win 字体 `true`，Mac 字体全 `false` | CoreText 语义：`PingFangSC-Regular`/`Menlo-Regular`/`Monaco`/`Lucida Grande`/`Helvetica Neue`/`Apple Color Emoji` `true`，纯族名 `PingFang SC`/`Menlo` 与 4 款 Win 字体全 `false`；`baseMono(1008.14) ≠ baseSans(1088.02)`，`menlo(987.75)` / `pingFang(864)` 独立可区分，中文/Unicode 零方块缺字 |
 | **ClientRects 数学一致性** | `getBoundingClientRect` / `getClientRects[0]` / `Range` / 零点保护 | 全部 `true` | 全部 `true` |
 | **Web Worker 深度同步** | Worker 内 UA / 高熵 CH / `Intl` / 时区 / Offscreen WebGL & WebGPU | 100% 与主线程一致 | 100% 与主线程一致 |
 | **时区与夏令时 (DST)** | Jan vs Jul 偏移量与 `Intl` 本地化格式 | `America/Los_Angeles` (`480 / 420`) | `Asia/Shanghai` (`-480 / -480`) |
-| **SpeechSynthesis 语音** | 跨平台语音隔离与异步加载 | 原生 Microsoft SAPI 语音 | 12 款 macOS 语音，0 Windows 泄露 |
+| **SpeechSynthesis 语音** | 跨平台语音隔离与异步加载 | 原生 Microsoft SAPI 语音（`sync: 0 / async: 3`） | 12 款 macOS 语音异步加载（`sync: 0 / async: 12`），0 Windows 泄露 |
 | **WebRTC 深度防泄露** | ICE 候选 / `getStats()` / SDP | Mode 3 准确输出 `srflx 198.51.100.42`，0 局域网泄露 | Mode 2 `candidates: []`，0 真实 IP 泄露 |
-| **跨系统样式 / 触控 / 字体大小写** | `Highlight` / `SelectedItem` / `maxTouchPoints` / `outer>=inner` / 小写 `'arial'` / `-apple-system` | `Highlight: rgb(0, 120, 212)`，`caseInsensitiveArialMatch: true`，`outerGeInner: true` | `Highlight` & `SelectedItem`: `rgb(179, 215, 255)`，`maxTouchPoints: 0`，`caseInsensitiveArialMatch: true`，`-apple-system === system-ui` |
+| **跨系统样式 / 触控 / 字体大小写** | `Highlight` / `SelectedItem` / `maxTouchPoints` / `ontouchstart` / `outer>=inner` / 小写 `'arial'` / `BlinkMacSystemFont` | `Highlight: rgb(0, 120, 212)`，`caseInsensitiveArialMatch: true`，`outerGeInner: true` | `Highlight: rgba(128, 188, 254, 0.6)`，`SelectedItem: rgb(179, 215, 255)`，`maxTouchPoints: 0`，`ontouchstart: false`，`BlinkMacSystemFont === system-ui` 且 `-apple-system !== system-ui` |
 
 ---
 
