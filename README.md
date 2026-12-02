@@ -4,12 +4,12 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64-111827)](#平台支持矩阵)
 [![Release](https://img.shields.io/badge/Release-v148.0.7778.215%20(Win64%20%7C%20macOS%20arm64)-2563EB?logo=github)](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215)
 [![Node.js](https://img.shields.io/badge/WebUI-Node.js%20%E2%89%A5%2022%20(%E9%9B%B6%E4%BE%9D%E8%B5%96)-339933?logo=nodedotjs&logoColor=white)](#3-webui-管理控制台)
-[![Audit](https://img.shields.io/badge/Audit%20Lab-135%2F135%20PASS%20(27%C3%975)-10B981)](#自动化测试与红队实测报告)
+[![Audit](https://img.shields.io/badge/Audit%20Lab-140%2F140%20PASS%20(28%C3%975)-10B981)](#自动化测试与红队实测报告)
 
-**ChromeFingerPrinter** 是一套面向 **Windows (`x64`) 与 macOS Apple Silicon (`arm64`)** 深度定制的 **C++ 内核级反检测指纹浏览器套件**。区别于基于扩展或页面脚本注入的方案，本项目将全部指纹一致性与反测谎逻辑下沉至 Chromium 148 的 Blink / V8 / Content / Embedder C++ 源码层，并配套零依赖桌面级 WebUI 多环境控制面、内置认证代理免密中转与 27 项全栈自检实验室。
+**ChromeFingerPrinter** 是一套面向 **Windows (`x64`) 与 macOS Apple Silicon (`arm64`)** 深度定制的 **C++ 内核级反检测指纹浏览器套件**。区别于基于扩展或页面脚本注入的方案，本项目将全部指纹一致性与反测谎逻辑下沉至 Chromium 148 的 Blink / V8 / Content / Embedder C++ 源码层，并配套零依赖桌面级 WebUI 多环境控制面、内置认证代理免密中转与 28 项全栈自检实验室。
 
-- **开箱即用**：[Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 已提供实测通过 **135/135 项全量审计与 13 类红队对抗探测**的 **Windows x64** 便携预编译内核，以及 **macOS Apple Silicon (`arm64`)** 便携预编译内核，解压到仓库根目录即可被 WebUI 自动识别。
-- **双端同源**：同一套 C++ 内核覆盖补丁（`scripts/src_overlay/` 68 个文件 + `scripts/apply-windows-patches.py --platform common|windows`）与同一套 WebUI 控制面同时支持 Windows 与 macOS，且支持双向跨操作系统伪装（Windows 宿主机伪装 macOS / Linux，macOS 宿主机伪装 Windows / Linux）。
+- **开箱即用**：[Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 已提供实测通过全量审计与 **13 类红队对抗探测**的 **macOS Apple Silicon (`arm64`)**（最新 `b7f62a9`，**140/140 PASS**）与 **Windows x64**（`d3c25d6`，**135/135 PASS**）便携预编译内核，解压到仓库根目录即可被 WebUI 自动识别。
+- **双端同源**：同一套 C++ 内核覆盖补丁（`scripts/src_overlay/` 73 个文件 + `scripts/apply-windows-patches.py --platform common|windows`）与同一套 WebUI 控制面同时支持 Windows 与 macOS，且支持双向跨操作系统伪装（Windows 宿主机伪装 macOS / Linux，macOS 宿主机伪装 Windows / Linux）。
 - **零侵入抗测谎**：零 JS 注入、零原型链污染、主线程 / 同源与 Srcdoc Iframe / Web Worker / OffscreenCanvas / HTTP Client Hints 全链路严格一致。
 
 ---
@@ -46,7 +46,7 @@
 | **进程树监控 & 重连** | PowerShell `Get-CimInstance Win32_Process` | `ps -axww` 进程树解析 |
 | **窗口置顶 / 网格平铺** | Win32 `EnumWindows` + `SPI_GETWORKAREA` / DPI + CDP | `osascript` (JXA / AppleScript) + CDP |
 | **优雅关闭 & 清理** | CDP `Browser.close` → `taskkill /T /F` + 文件锁重试清理 | CDP `Browser.close` → `SIGTERM` / `SIGKILL` |
-| **全量审计 & 红队测试** | ✅ **135/135 PASS (27×5)** · 13 类红队全绿 | ✅ 同源补丁支持 5 场景审计 & 13 类红队 |
+| **全量审计 & 红队测试** | ✅ **135/135 PASS (27×5)** · 13 类红队全绿（最新源码支持 28×5） | ✅ **140/140 PASS (28×5)** · 13 类红队 & 8 平台对抗全绿 |
 
 ---
 
@@ -59,14 +59,14 @@ flowchart LR
     LAT["204 端到端代理测速引擎<br/>webui/proxy-helper.mjs<br/>全局去重 · 并发限流 · 静默刷新"]
     RELAY["本地免密代理中转<br/>127.0.0.1:ephemeral<br/>SOCKS5 (RFC 1929) / HTTP Basic"]
     CHROME["定制 Chromium 148 内核<br/>Windows x64 / macOS arm64<br/>Embedder · Content · Blink · V8 C++ 补丁"]
-    AUDIT["自检实验室 /audit<br/>27 项全栈一致性 & 抗测谎验证"]
+    AUDIT["自检实验室 /audit<br/>28 项全栈一致性 & 抗测谎验证"]
 
     UI <-->|"REST API + SSE 实时事件流"| SRV
     SRV --> LAT
     SRV -->|"含账密代理自动拉起"| RELAY
     SRV -->|"spawn + 原生窗口染色 + CDP"| CHROME
     RELAY -.->|"远端域名解析隧道"| CHROME
-    CHROME -->|"执行 27 项探针 + JSON 回传"| AUDIT
+    CHROME -->|"执行 28 项探针 + JSON 回传"| AUDIT
     AUDIT -->|"实时回写评分与详情"| SRV
 ```
 
@@ -94,7 +94,7 @@ cd ChromeFingerPrinter
   > **SHA-256 校验值**：`9e35401754e515287135e08ec36a5b49ae871bc4c241e60148a6948c590f8091`
 
 - **macOS Apple Silicon 用户（直接下载预编译版，免编译，仅支持 M1–M4 `arm64`）**：
-  1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.29 MB，包含最新全部 68 个 C++ 覆盖补丁与跨系统修复，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
+  1. 前往 [Releases v148.0.7778.215](https://github.com/lhp462/ChromeFingerPrinter/releases/tag/v148.0.7778.215) 下载 `ChromeFingerPrinter-148.0.7778.215-macos-arm64.zip`（165.30 MB，包含最新 `b7f62a9` 全部 73 个 C++ 覆盖补丁与 8 大平台对抗加固，已 ad-hoc 签名并保留完整 `.app` 符号链接结构）。
   2. 将压缩包解压到仓库根目录（推荐 `ChromeFingerPrinter/chrome-macos-arm64/Chromium.app`，嵌套解压目录亦可自动识别）。
   3. **首次在另一台 Mac 上使用务必清除 Gatekeeper 下载隔离标记**（否则点击「启动」会被 macOS 静默 `SIGKILL` 拦截导致无窗口弹出）：
      ```bash
@@ -102,7 +102,7 @@ cd ChromeFingerPrinter
      ```
   4. 也可拖入 `/Applications/Chromium.app` 或在 WebUI **「内核与全局设置」** 中直接填入 `.app` 路径；如需自行增量编译并重新打包，可在 Mac 宿主机执行 `./scripts/build-macos-arm64.sh overlay && JOBS=3 ./scripts/build-macos-arm64.sh compile && ./scripts/build-macos-arm64.sh package`。
 
-  > **SHA-256 校验值**：`dc481824dd0f0e48b05befa13b7af513b34a45a3e75787e32d3f892a850ff5be`
+  > **SHA-256 校验值**：`181e273b9aefcedeee275be0db3b63c60235cc2f18aa134c8e4626a917f5ac75`
 
 ### 第 2 步：启动 WebUI 管理台
 
@@ -113,15 +113,15 @@ node webui/server.mjs
 
 启动后在浏览器访问：
 - **管理控制台**：`http://127.0.0.1:17890/`
-- **27 项自检实验室**：`http://127.0.0.1:17890/audit`
+- **28 项自检实验室**：`http://127.0.0.1:17890/audit`
 
 > 可通过环境变量 `HOST`（默认 `127.0.0.1`，仅限本机回环地址）与 `PORT`（默认 `17890`）自定义监听地址与端口。WebUI 启动后会自动检测内核路径与 PE/Mach-O 架构，并对所有请求执行本机 `Host` 校验与同源 CSRF 防护。
 
 ### 第 3 步：创建环境并运行自检
 
 1. 点击右上角 **「新建环境」**，按需选择预设模板（`Windows 11 Chrome` / `Windows 11 Edge` / `Win 11 触屏笔记本` / `macOS M3 Pro` / `macOS M4` / `Linux Chrome`），系统会自动按当前宿主机生成合理的默认配置。
-2. 如需配置代理，在 **「网络与防泄露」** 标签页填入代理地址（支持 `socks5://user:pass@host:port` / `http://...`），点击 **「探测出口 IP」** 即可自动获取出口地区并一键同步时区与语言。
-3. 保存后点击 **「启动并自检」**，浏览器将自动打开 `/audit` 完成 27 项全栈检测并把评分回传至控制台卡片。
+2. 如需配置代理，在 **「网络与防泄露」** 标签页填入代理地址（支持 `socks5://user:pass@host:port` / `http://...`），点击 **「探测出口 IP」** 或开启 **「启动前自动按代理出口同步地理/时区/WebRTC」**（`autoSyncProxyGeo`）自动对齐区域参数；**「本机 Widevine CDM 自动挂载」**（`autoMountWidevine`）默认开启，自动复用宿主机浏览器 Widevine 组件。
+3. 保存后点击 **「启动并自检」**，浏览器将自动打开 `/audit` 完成 28 项全栈检测并把评分回传至控制台卡片。
 
 ---
 
@@ -129,18 +129,18 @@ node webui/server.mjs
 
 ### 1. C++ 内核级指纹隔离与抗测谎
 
-所有伪装与噪声注入均位于 Chromium C++ 内核层（`scripts/src_overlay/` 68 个覆盖文件 + `scripts/apply-windows-patches.py --platform common|windows` 集成补丁），**完全不向页面注入 JS**：
+所有伪装与噪声注入均位于 Chromium C++ 内核层（`scripts/src_overlay/` 73 个覆盖文件 + `scripts/apply-windows-patches.py --platform common|windows` 集成补丁），**完全不向页面注入 JS**：
 - `Function.prototype.toString.call(...)` 全部返回原生 `[native code]`；
 - `navigator` / `screen` 实例无额外自有属性，`Element.prototype` 无 `fakeShadowRoot` 等非标暴露。
 
 | 维度 | 核心机制与实测表现 |
 | :--- | :--- |
 | **身份 / UA / Client Hints 全栈同步** | `navigator.userAgent`、`navigator.platform`、`navigator.userAgentData`（含高熵 `architecture` / `bitness` / `platformVersion` / `fullVersionList`）、HTTP `Sec-CH-UA*` / `Sec-CH-DPR` / `DPR` / `Device-Memory` 与 Web Worker、Iframe **100% 同步**；Edge 自定义版本号时同步对齐 `Chrome/<major>`；`Intl` 默认 Locale 与 `--lang` / `--accept-lang` 跨进程同步。 |
-| **Canvas 2D 确定性微扰 + 抗测谎** | 基于 `seed` 的稀疏边缘奇偶量化微扰，消除 `ImageEncoder` 冗余加噪路径并在 `CanvasAsyncBlobCreator` 回退路径透传去噪标记，保证 `getImageData`、`toDataURL`、`toBlob`、`OffscreenCanvas.convertToBlob`、`createImageBitmap` 重绘**位级一致且不发生二次加噪**；纯色区域 0 篡改；针对 CreepJS / BrowserScan 的 `putImageData` 已知像素回环测谎，**纯 `putImageData` 回读严格保持 0 字节差异**，一旦执行真实光栅绘制立即恢复确定性微扰。 |
+| **Canvas 2D 确定性微扰 + 抗测谎** | 基于 `seed` 的不透明像素（`a == 255`）AA 内点与字形边缘幂等 LSB 投影，借助子区 4 边邻域条带消除 `ImageEncoder` 冗余加噪，保证 `getImageData`、子区域裁切、`toDataURL`、`toBlob`、`OffscreenCanvas.convertToBlob`、`createImageBitmap` 及 `toDataURL → drawImage` 二次回绘 **0 字节差异**，同时在**不透明与透明背景**下均产生独立且确定性的跨种子哈希；纯色与相邻双色 `fillRect` 边界 0 篡改；`putImageData` 已知像素回环 0 差异；`measureText` 精确整数宽度保真。 |
 | **WebGL 1/2 & PBO 深度防护** | 内置跨平台自洽硬件库（Apple Silicon M1–M4 Metal、Windows D3D11 Intel/NVIDIA/AMD、Linux Mesa OpenGL，由 `scripts/gen_optimized_webgl_config.py` 生成）；WebGL2 `PIXEL_PACK_BUFFER`（`readPixels` → `getBufferSubData` / `copyBufferSubData` / 行切片）与 CPU `readPixels` **0 字节差异**；双向封堵 `WEBGL_debug_shaders` 中的 Metal 源码与 HLSL（`SV_Position`/`cbuffer`/`dx_Position`）泄露；跨 OS WebGL 扩展严格对齐实机 ANGLE 行为（伪装 Windows/Linux 隐藏 ASTC/ETC，伪装 Linux 隐藏 `NV_shader_noperspective_interpolation`/`OVR_multiview2`，伪装 macOS 保留 ANGLE Metal 原生扩展并隐藏 `OVR_multiview2`）及可变 GL 状态保护。 |
 | **WebGPU 跨系统对齐** | `GPUAdapter.info` 与 `GPUDevice.adapterInfo` 严格一致；按 Dawn `PhysicalDeviceMTL.mm` 双向校准 `subgroupMinSize` / `subgroupMaxSize`（Apple Silicon Metal 对齐 `32..32`，非 Apple Metal 对齐 `4..64`；macOS → Windows/Linux 按 NVIDIA/AMD/Intel 反向对齐）并在 `requestDevice()` 强制钳制伪装上限；在 macOS 伪装 Windows/Linux 时屏蔽 `texture-compression-astc` / `etc2`；完整保留真实 WebGPU Compute Shader 执行能力。 |
-| **双向跨系统字体隔离** | 跨 OS 模拟时启用目标系统字体白名单并**大小写不敏感**阻断宿主机独占字体（解决 `'arial'`/`'segoe ui'` 大小写绕过）；按 seed 轮转规范槽位避免同族字体度量碰撞；模拟真实 macOS CoreText `@font-face local()` 语义（拒绝纯族名 `PingFang SC`/`Menlo`，放行 PostScript 名 `PingFangSC-Regular`/`Menlo-Regular`）且仅将 `BlinkMacSystemFont`（不含 Safari 专属 `-apple-system`）映射到 `system-ui`；Linux 伪装彻底隔离微软核心 Web 字体并将泛族映射至 `DejaVu`；跨 OS `system-ui` 定向到目标系统 UI 字体（杜绝 macOS 宿主机泄露 San Francisco），`window.queryLocalFonts()` 零宿主机泄露且中文/Unicode 零方块缺字。 |
-| **Audio / ClientRects / 滚动条 / 系统色** | `OfflineAudioContext` 对 `ConstantSourceNode` 直流信号 0 篡改（抗测谎），真实音频波形注入基于 seed 的确定性微扰；实时 `AudioContext.baseLatency` 按目标 OS 对齐；移除 `Element::GetClientRects` 遗留 Bromite 双重缩放，`Element` 与 `Range` 严格数学自洽并保护 `position: fixed` 零点；跨 OS 滚动条（`ScrollbarThemeFluent` + `Aura` 伪装 macOS 强制 `0px`）与真实 Chromium 148 CSS 系统色（`Highlight` / `HighlightText` / `SelectedItem` / `SelectedItemText` / `ButtonFace` / `AccentColor`）三系统双向对齐。 |
+| **双向跨系统字体、CSS 系统字体与 Emoji ZWJ** | 跨 OS 模拟时启用目标系统字体白名单并**大小写不敏感**阻断宿主机独占字体（解决 `'arial'`/`'segoe ui'` 大小写绕过）；按 seed 轮转规范槽位避免同族字体度量碰撞；模拟真实 macOS CoreText `@font-face local()` 语义（拒绝纯族名 `PingFang SC`/`Menlo`，放行 PostScript 名 `PingFangSC-Regular`/`Menlo-Regular`）且仅将 `BlinkMacSystemFont`（不含 Safari 专属 `-apple-system`）映射到 `system-ui`；CSS `font: menu / small-caption / status-bar / caption` 三系统自动对齐（Win `Segoe UI 12px` / macOS `Arial 16px` / Linux `DejaVu Sans 16px`）；macOS 跨 OS 模式下通过 `kLastResort` 保留复合 Emoji ZWJ（如 `❤️‍🔥`）不拆字；Linux 伪装彻底隔离微软核心 Web 字体并将泛族映射至 `DejaVu`；`window.queryLocalFonts()` 零宿主机泄露且中文/Unicode 零方块缺字。 |
+| **Audio / ClientRects / 媒体编解码 / 滚动条 / 系统色** | `OfflineAudioContext` 对 `ConstantSourceNode` 直流信号 0 篡改（抗测谎），真实音频波形注入基于 seed 的确定性微扰；实时 `AudioContext.baseLatency` 按目标 OS 对齐；ClientRects 噪声按 Blink `LayoutUnit`（`1/64px`）量化且整数对齐盒严格 0 漂移，旋转/小数盒保持 `Element === Range` 与跨种子差异；macOS 伪装 Win/Linux 自动隐藏 VideoToolbox HEVC / WebRTC `video/H265` 并在授权后按目标系统清洗 `mediaDevices` 设备标签；跨 OS 滚动条（`ScrollbarThemeFluent` + `Aura` 伪装 macOS 强制 `0px`）与真实 Chromium 148 CSS 系统色三系统双向对齐。 |
 | **屏幕 / 触控屏与触控板 / 色域 / 语音** | `screen`、`outerWidth/Height >= innerWidth/Height`、`CSS matchMedia`（`device-width` / `resolution` / `color-gamut` / `pointer` / `any-pointer` / `hover`）全链路一致；`--fingerprint-max-touch-points=<0..20>` 完整支持 **Windows 触屏/触控板笔记本**（`10` 点触控 + `'ontouchstart' in window === true` + `pointer: fine` + `any-pointer: coarse`），伪装 macOS 自动归零并关闭 `ontouchstart`；`speechSynthesis.getVoices()` 三系统双向隔离且对齐真实 Chrome 异步加载时序（首次同步返回 `[]` 后单次触发 `voiceschanged`）；Battery API 生命周期防泄露；Geolocation 原生响应 `--fingerprint-location` 并清除缓存旧坐标。 |
 | **V8 Inspector / CDP 隐蔽性** | V8 Inspector `value-mirror.cc` 在序列化 `Error` 时无副作用检测 `Error.prepareStackTrace`、拦截 `Proxy` 原型链与描述符错误回退，默认免疫 Brotector / Rebrowser 的 `console.debug(new Error())` 栈陷阱；Windows 与 macOS 均通过 `RendererMain` 早期初始化支持 `--stealth-cdp`。 |
 
@@ -217,7 +217,7 @@ python windows-build\ungoogled-chromium\utils\downloads.py unpack `
 
 ```powershell
 # 全流程：prepare(裁剪/上游补丁/域名替换/rust-toolchain合并/v8 test-torque补齐/无BOM args.gn)
-#        -> overlay(按内容差异增量同步 68 个 C++ 覆盖文件 + apply-windows-patches.py --platform windows)
+#        -> overlay(按内容差异增量同步 73 个 C++ 覆盖文件 + apply-windows-patches.py --platform windows)
 #        -> gn(自举 gn.exe / gn gen / 编译 bindgen.exe)
 #        -> compile(调用内置 ninja.exe 编译 chrome.exe)
 .\scripts\build-windows-x64.ps1 -Phase all
@@ -255,7 +255,7 @@ python windows-build\ungoogled-chromium\utils\downloads.py unpack `
    ```
 3. 执行全量或增量构建与便携打包：
    ```bash
-   # 全流程：prepare -> overlay(增量同步 68 个覆盖文件 + apply-windows-patches.py --platform common) -> gn -> compile & ad-hoc 签名 -> package(生成 dist/*.zip)
+   # 全流程：prepare -> overlay(增量同步 73 个覆盖文件 + apply-windows-patches.py --platform common) -> gn -> compile & ad-hoc 签名 -> package(生成 dist/*.zip)
    ./scripts/build-macos-arm64.sh all
 
    # 日常增量编译与重新打包便携 ZIP：
@@ -270,7 +270,7 @@ python windows-build\ungoogled-chromium\utils\downloads.py unpack `
 
 ## 自动化测试与红队实测报告
 
-### 1. 运行 27 项 × 5 场景全量回归测试（`verify-chromium.mjs`）
+### 1. 运行 28 项 × 5 场景全量回归测试（`verify-chromium.mjs`）
 
 先启动 WebUI 控制面（`node webui/server.mjs`），再执行：
 
@@ -368,12 +368,12 @@ node scripts/redteam-detect.mjs
 | `GET/PUT/DELETE /api/profiles/:id` | 查询/更新/删除指定环境（`DELETE ?wipeData=1` 同步清除浏览器用户目录） |
 | `GET /api/profiles/:id/logs` | 读取指定环境的实时运行日志流（上限保留最近记录） |
 | `GET /api/profiles/:id/preview-cmd` | 生成脱敏后的安全单引号启动命令预览（含 `--` 分隔符，不含代理明文密码） |
-| `POST /api/profiles/:id/{launch,stop,focus,open-audit,open-url,clone,wipe-data}` | 启动 / 优雅停止 / 窗口置顶 / 打开 27 项自检 / 打开网址 / 克隆 / 清空缓存目录 |
+| `POST /api/profiles/:id/{launch,stop,focus,open-audit,open-url,clone,wipe-data}` | 启动 / 优雅停止 / 窗口置顶 / 打开 28 项自检 / 打开网址 / 克隆 / 清空缓存目录 |
 | `POST /api/profiles/batch` | 批量执行 `launch` / `stop` / `audit` / `group` / `delete` |
 | `GET /api/profiles/collisions` | 检测所有环境的重复 Seed 与 Canvas 哈希碰撞（返回 `auditedCanvasCount`） |
 | `GET /api/profiles/export` / `POST /api/profiles/import` | 导出配置 JSON（`?redactProxyAuth=1` 脱敏代理账密）/ 批量导入（自动剥离 `customArgs` 防注入） |
 | `GET /api/echo-headers` | 回显真实 HTTP 请求头与 Client Hints（下发 `Accept-CH` 含 `Sec-CH-DPR` / `DPR`） |
-| `GET/POST /api/audit-report` | 读取或回传自检实验室 27 项评分与详情报告（严格数值清洗） |
+| `GET/POST /api/audit-report` | 读取或回传自检实验室 28 项评分与详情报告（严格数值清洗） |
 | `POST /api/proxy/probe` | 经由代理探测出口公网 IP、国家/城市与推荐时区 |
 | `POST /api/proxy/latency/check` | 去重并发 204 测速（支持 `{ profileIds, force, minFreshMs }` 或单代理 `{ proxyServer }`） |
 | `POST /api/windows/{tile,open-url}` | 一键网格平铺所有运行中窗口 / 批量打开网址 |
@@ -393,22 +393,22 @@ ChromeFingerPrinter/
 │   ├── apply-windows-patches.py         # 跨平台幂等集成补丁（--platform common|windows：头文件 / BUILD.gn / 滚动条 / 字体 / ATL）
 │   ├── build-macos-arm64.sh             # macOS Apple Silicon 内存安全构建、overlay + common 补丁应用、ad-hoc 签名与打包脚本
 │   ├── gen_optimized_webgl_config.py    # WebGL1/2 & WebGPU 跨平台硬件参数池生成器（含 SelectWebGLConfig）
-│   ├── verify-chromium.mjs              # 27 项 × 5 场景自动化回归测试（135 项断言，双端自适应）
+│   ├── verify-chromium.mjs              # 28 项 × 5 场景自动化回归测试（140 项断言，双端自适应）
 │   ├── redteam-detect.mjs               # 13 类红队反检测探测与严格自动断言套件（含实时 CDP 陷阱验证）
-│   └── src_overlay/                     # 68 个 Chromium 148 C++ / GN 内核级覆盖源码文件
+│   └── src_overlay/                     # 73 个 Chromium 148 C++ / GN 内核级覆盖源码文件
 │       ├── components/                  # fingerprint_config / switches / webgl_config_data / user_agent_utils
 │       ├── content/                     # Client Hints 同步 / renderer 进程开关透传与早期初始化
-│       ├── third_party/blink/           # Canvas / WebGL2 PBO / WebGPU / Audio / Font / Screen / WebRTC / Speech / Battery / Scrollbar
+│       ├── third_party/blink/           # Canvas / WebGL2 PBO / WebGPU / Audio / Font / CSS SysFont / Media / Screen / WebRTC / Speech / Battery / Scrollbar
 │       └── v8/src/inspector/            # V8 Inspector Error.prepareStackTrace & Proxy/Getter & --stealth-cdp 隐身防护
 └── webui/
     ├── package.json                     # 零依赖 Node.js ≥ 22 ESM 配置
-    ├── server.mjs                       # 跨平台控制面 HTTP/SSE 服务、安全防护、Win32/macOS 窗口与进程树编排
-    ├── proxy-helper.mjs                 # SOCKS5/HTTP(S) 认证代理中转、出口 IP 探测与 204 端到端测速引擎
+    ├── server.mjs                       # 跨平台控制面 HTTP/SSE 服务、安全防护、Widevine 自动挂载、Win32/macOS 窗口与进程树编排
+    ├── proxy-helper.mjs                 # SOCKS5/HTTP(S) 认证代理中转、出口 IP/地理探测与 204 端到端测速引擎
     └── public/
         ├── index.html                   # WebUI 控制台主界面
         ├── app.js                       # 前端交互控制器（静默定时测速、双视图、双端默认预设、防 XSS）
         ├── styles.css                   # Obsidian Dark / Clean Light 主题样式
-        └── audit.html                   # 27 项全栈指纹自检实验室
+        └── audit.html                   # 28 项全栈指纹自检实验室
 ```
 
 > 注：`chrome-win64/`、`chrome-macos-arm64/`、`Chromium.app/`、`dist/`、`windows-build/`、`macos-build/`、`linux-build/` 及 `webui/data/` 均已加入 `.gitignore`，不会被提交到 Git 仓库。预编译二进制请通过 [GitHub Releases](https://github.com/lhp462/ChromeFingerPrinter/releases) 获取。
