@@ -674,11 +674,18 @@ export async function probeProxyExitIp(proxyRaw, timeoutMs = 8000) {
     {
       host: 'ip-api.com',
       port: 80,
-      path: '/json/?fields=status,query,country,city,timezone',
+      path: '/json/?fields=status,query,country,city,timezone,lat,lon',
       parse: (body) => {
         const j = JSON.parse(body);
         if (j.status === 'success' && isIpLiteral(j.query)) {
-          return { ip: j.query, country: j.country || '', city: j.city || '', timezone: j.timezone || '' };
+          return {
+            ip: j.query,
+            country: j.country || '',
+            city: j.city || '',
+            timezone: j.timezone || '',
+            lat: Number.isFinite(Number(j.lat)) ? Number(j.lat) : null,
+            lon: Number.isFinite(Number(j.lon)) ? Number(j.lon) : null,
+          };
         }
         return null;
       },

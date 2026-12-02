@@ -364,6 +364,22 @@ def patch_font_cache_skia_win_cc(text: str) -> tuple[str, str]:
     return text, "patched"
 
 
+def patch_font_cache_mac_mm(text: str) -> tuple[str, str]:
+    """Allow macOS emoji-presentation ZWJ fallback (e.g. heart-on-fire) to
+    bypass cross-OS CSS family isolation via AlternateFontName::kLastResort
+    without exposing 'Apple Color Emoji' to CSS font-family or @font-face local()."""
+    old = "GetFontData(font_description, AtomicString(kColorEmojiFontMac))) {"
+    new = (
+        "GetFontData(font_description, AtomicString(kColorEmojiFontMac),\n"
+        "                        AlternateFontName::kLastResort)) {"
+    )
+    if new in text or "kColorEmojiFontMac),\n                        AlternateFontName::kLastResort" in text:
+        return text, "already"
+    if old not in text:
+        return text, "no-match"
+    return text.replace(old, new, 1), "patched"
+
+
 def patch_setup_toolchain_py(text: str) -> tuple[str, str]:
     if "EXTRA_ATLMFC_DIR" in text:
         return text, "already"
@@ -453,6 +469,7 @@ def main() -> int:
         "third_party/blink/renderer/modules/battery/BUILD.gn",
         "third_party/blink/renderer/modules/canvas/BUILD.gn",
         "third_party/blink/renderer/modules/font_access/BUILD.gn",
+        "third_party/blink/renderer/modules/mediastream/BUILD.gn",
         "third_party/blink/renderer/modules/peerconnection/BUILD.gn",
         "third_party/blink/renderer/modules/speech/BUILD.gn",
         "third_party/blink/renderer/modules/webaudio/BUILD.gn",
@@ -464,6 +481,14 @@ def main() -> int:
             f"{gn_rel} (ungoogled_switches dep)",
             args.dry_run,
         ))
+
+    # Cross-platform macOS emoji ZWJ fallback hook (harmless on Win/Linux trees).
+    results.append(patch_file(
+        src / "third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm",
+        patch_font_cache_mac_mm,
+        "font_cache_mac.mm (kLastResort bypass for macOS Emoji ZWJ fallback)",
+        args.dry_run,
+    ))
 
     if args.platform == "windows":
         # 3. Windows Fluent scrollbar & DirectWrite per-character fallback

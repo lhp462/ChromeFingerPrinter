@@ -686,6 +686,8 @@ function sanitizeProfile(input, existing = null) {
     location: String(input.location || '').trim().slice(0, 64),
     proxyServer: String(input.proxyServer || '').trim().slice(0, 512),
     proxyLeakProtection: input.proxyLeakProtection === undefined ? true : Boolean(input.proxyLeakProtection),
+    autoSyncProxyGeo: Boolean(input.autoSyncProxyGeo),
+    autoMountWidevine: input.autoMountWidevine === undefined ? true : Boolean(input.autoMountWidevine),
     webrtcMode: ['disable_non_proxied_udp', 'spoof_public_ip', 'default'].includes(String(input.webrtcMode || ''))
       ? String(input.webrtcMode)
       : 'disable_non_proxied_udp',
@@ -1037,10 +1039,12 @@ function buildLaunchArgs(profile, cdpPort, startupUrlOverride = '', slotNumber =
   if (Number.isInteger(profile.maxTouchPoints) && profile.maxTouchPoints >= 0) {
     args.push(`--fingerprint-max-touch-points=${profile.maxTouchPoints}`);
   }
-  if (profile.timezone) args.push(`--timezone=${profile.timezone}`);
+  const effectiveTimezone = runtimeOverrides.resolvedTimezone || profile.timezone || '';
+  const effectiveLocation = runtimeOverrides.resolvedLocation || profile.location || '';
+  if (effectiveTimezone) args.push(`--timezone=${effectiveTimezone}`);
   if (profile.lang) args.push(`--lang=${profile.lang}`);
   if (profile.acceptLang) args.push(`--accept-lang=${profile.acceptLang}`);
-  if (profile.location) args.push(`--fingerprint-location=${profile.location}`);
+  if (effectiveLocation) args.push(`--fingerprint-location=${effectiveLocation}`);
 
   // Proxy + DNS/QUIC leak protection (Mode 2) — never emit raw credentials in args
   let parsedProxy = null;
@@ -1164,6 +1168,147 @@ async function fetchCdpInfo(port) {
   }
 }
 
+function compareDottedVersions(a, b) {
+  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function readValidWidevineDir(dirPath) {
+  try {
+    const manifestPath = path.join(dirPath, 'manifest.json');
+    if (!fsSync.existsSync(manifestPath)) return null;
+    const manifest = JSON.parse(fsSync.readFileSync(manifestPath, 'utf8'));
+    const version = String(manifest?.version || '').trim();
+    if (!/^\d+(?:\.\d+){1,4}$/.test(version)) return null;
+    const archSub = IS_MAC
+      ? (process.arch === 'arm64' ? 'mac_arm64' : 'mac_x64')
+      : IS_WIN
+        ? (process.arch === 'arm64' ? 'win_arm64' : 'win_x64')
+        : 'linux_x64';
+    const libName = IS_MAC ? 'libwidevinecdm.dylib' : IS_WIN ? 'widevinecdm.dll' : 'libwidevinecdm.so';
+    const libPath = path.join(dirPath, '_platform_specific', archSub, libName);
+    if (!fsSync.existsSync(libPath)) return null;
+    return { dir: dirPath, version };
+  } catch {
+    return null;
+  }
+}
+
+function findHostWidevineCdm() {
+  const home = os.homedir();
+  const directCandidates = [];
+  const versionParentDirs = [];
+
+  if (IS_MAC) {
+    directCandidates.push(
+      '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/Current/Libraries/WidevineCdm',
+      '/Applications/Microsoft Edge.app/Contents/Frameworks/Microsoft Edge Framework.framework/Versions/Current/Libraries/WidevineCdm',
+      '/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/Current/Libraries/WidevineCdm',
+    );
+    versionParentDirs.push(
+      path.join(home, 'Library/Application Support/Google/Chrome/WidevineCdm'),
+      path.join(home, 'Library/Application Support/Microsoft Edge/WidevineCdm'),
+    );
+  } else if (IS_WIN) {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const pf = process.env.PROGRAMFILES || 'C:\\Program Files';
+    const pfx86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+    if (localAppData) {
+      versionParentDirs.push(
+        path.join(localAppData, 'Google', 'Chrome', 'User Data', 'WidevineCdm'),
+        path.join(localAppData, 'Microsoft', 'Edge', 'User Data', 'WidevineCdm'),
+      );
+    }
+    for (const appRoot of [
+      path.join(pf, 'Google', 'Chrome', 'Application'),
+      path.join(pfx86, 'Google', 'Chrome', 'Application'),
+      path.join(pfx86, 'Microsoft', 'Edge', 'Application'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application'),
+    ]) {
+      try {
+        if (!fsSync.existsSync(appRoot)) continue;
+        const vers = fsSync.readdirSync(appRoot).filter((d) => /^\d+\.\d+/.test(d)).sort(compareDottedVersions).reverse();
+        for (const v of vers.slice(0, 3)) {
+          directCandidates.push(path.join(appRoot, v, 'WidevineCdm'));
+        }
+      } catch {}
+    }
+  } else {
+    directCandidates.push('/opt/google/chrome/WidevineCdm', '/opt/microsoft/msedge/WidevineCdm');
+    versionParentDirs.push(path.join(home, '.config/google-chrome/WidevineCdm'));
+  }
+
+  const found = [];
+  for (const parent of versionParentDirs) {
+    try {
+      if (!fsSync.existsSync(parent)) continue;
+      for (const entry of fsSync.readdirSync(parent)) {
+        if (!/^\d+\.\d+/.test(entry)) continue;
+        const hit = readValidWidevineDir(path.join(parent, entry));
+        if (hit) found.push(hit);
+      }
+    } catch {}
+  }
+  for (const dir of directCandidates) {
+    const hit = readValidWidevineDir(dir);
+    if (hit) found.push(hit);
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => compareDottedVersions(b.version, a.version));
+  return found[0];
+}
+
+async function syncProfileWidevineCdm(userDataDir, enabled) {
+  const wvRoot = path.join(userDataDir, 'WidevineCdm');
+  if (!enabled) {
+    // Only remove symlinks we created; never delete non-symlink user files blindly.
+    try {
+      const entries = await fs.readdir(wvRoot, { withFileTypes: true });
+      for (const ent of entries) {
+        if (ent.isSymbolicLink()) {
+          await fs.unlink(path.join(wvRoot, ent.name)).catch(() => {});
+        }
+      }
+    } catch {}
+    return { mounted: false, reason: 'disabled' };
+  }
+  const hostWv = findHostWidevineCdm();
+  if (!hostWv) return { mounted: false, reason: 'not_found' };
+  try {
+    await fs.mkdir(wvRoot, { recursive: true });
+    // Remove stale symlinks to older versions
+    const existing = await fs.readdir(wvRoot, { withFileTypes: true });
+    for (const ent of existing) {
+      if (ent.name !== hostWv.version && ent.isSymbolicLink()) {
+        await fs.unlink(path.join(wvRoot, ent.name)).catch(() => {});
+      }
+    }
+    const targetLink = path.join(wvRoot, hostWv.version);
+    try {
+      const st = await fs.lstat(targetLink);
+      if (st.isSymbolicLink()) {
+        const curTarget = await fs.readlink(targetLink);
+        if (path.resolve(wvRoot, curTarget) === path.resolve(hostWv.dir)) {
+          return { mounted: true, version: hostWv.version, source: hostWv.dir };
+        }
+        await fs.unlink(targetLink);
+      } else {
+        return { mounted: true, version: hostWv.version, source: targetLink };
+      }
+    } catch {}
+    await fs.symlink(hostWv.dir, targetLink, IS_WIN ? 'junction' : 'dir');
+    return { mounted: true, version: hostWv.version, source: hostWv.dir };
+  } catch (e) {
+    return { mounted: false, reason: e.message };
+  }
+}
+
 async function launchProfile(profile, startupUrlOverride = '', slotNumber = 0) {
   const inflight = launchingProfiles.get(profile.id);
   if (inflight) {
@@ -1199,6 +1344,7 @@ async function launchProfileImpl(profile, startupUrlOverride = '', slotNumber = 
   const userDataDir = resolveProfileDataDir(profile.id);
   await fs.mkdir(userDataDir, { recursive: true });
   await syncProfileChromeBranding(userDataDir, profile, slotNumber);
+  const wvMount = await syncProfileWidevineCdm(userDataDir, profile.autoMountWidevine !== false);
 
   // If proxy has username:password authentication, spin up a local loopback auth relay
   let relay = null;
@@ -1207,6 +1353,9 @@ async function launchProfileImpl(profile, startupUrlOverride = '', slotNumber = 
   try {
     let effectiveProxyUrl = '';
     const startupNotices = [];
+    if (wvMount.mounted) {
+      startupNotices.push(`[Widevine] 已自动挂载本机 Widevine CDM ${wvMount.version} (${wvMount.source})`);
+    }
     if (profile.proxyServer) {
       const spec = parseProxySpec(profile.proxyServer);
       if (spec?.hasAuth) {
@@ -1216,27 +1365,50 @@ async function launchProfileImpl(profile, startupUrlOverride = '', slotNumber = 
       }
     }
 
-    // Mode 3 (optional): resolve WebRTC spoofed public IP (manual or auto-probed via proxy)
+    // Optional pre-launch exit probe: shared between autoSyncProxyGeo (timezone/location/WebRTC IP)
+    // and WebRTC Mode 3 auto-detection so we only dial the proxy once.
     let resolvedWebrtcIp = '';
-    if (profile.webrtcMode === 'spoof_public_ip') {
-      if (profile.webrtcPublicIp) {
-        resolvedWebrtcIp = profile.webrtcPublicIp;
-        startupNotices.push(`[WebRTC Mode 3] 使用指定公网伪装 IP: ${resolvedWebrtcIp}`);
-      } else {
-        const probe = await probeProxyExitIp(profile.proxyServer || '', 7000);
-        if (probe.ok && probe.ip) {
+    let resolvedTimezone = '';
+    let resolvedLocation = '';
+    const wantGeoSync = Boolean(profile.autoSyncProxyGeo && profile.proxyServer);
+    const wantMode3AutoIp = profile.webrtcMode === 'spoof_public_ip' && (!profile.webrtcPublicIp || wantGeoSync);
+
+    if (wantGeoSync || wantMode3AutoIp) {
+      const probe = await probeProxyExitIp(profile.proxyServer || '', 6500);
+      if (probe.ok && probe.ip) {
+        if (wantGeoSync) {
+          if (probe.timezone) resolvedTimezone = probe.timezone;
+          if (Number.isFinite(probe.lat) && Number.isFinite(probe.lon)) {
+            resolvedLocation = `${probe.lat.toFixed(4)},${probe.lon.toFixed(4)}`;
+          }
+          startupNotices.push(
+            `[ProxyGeoSync] 已按代理出口自动同步: IP=${probe.ip}${probe.timezone ? `, TZ=${probe.timezone}` : ''}${resolvedLocation ? `, Geo=${resolvedLocation}` : ''} (${probe.latencyMs}ms)`
+          );
+        }
+        if (profile.webrtcMode === 'spoof_public_ip') {
           resolvedWebrtcIp = probe.ip;
           startupNotices.push(`[WebRTC Mode 3] 自动探测出口 IP 成功: ${resolvedWebrtcIp}${probe.country ? ` (${probe.country} ${probe.city || ''})` : ''} (${probe.latencyMs}ms)`);
-        } else {
+        }
+      } else {
+        if (wantGeoSync) {
+          startupNotices.push(`[ProxyGeoSync] 出口探测失败 (${redactProxyUrl(probe.error || 'unknown')})，沿用环境预设时区与定位`);
+        }
+        if (profile.webrtcMode === 'spoof_public_ip' && !profile.webrtcPublicIp) {
           startupNotices.push(`[WebRTC Mode 3] 自动探测出口 IP 失败 (${redactProxyUrl(probe.error || 'unknown')})，已降级为 Mode 2 零泄露保护`);
         }
       }
+    }
+    if (profile.webrtcMode === 'spoof_public_ip' && !resolvedWebrtcIp && profile.webrtcPublicIp) {
+      resolvedWebrtcIp = profile.webrtcPublicIp;
+      startupNotices.push(`[WebRTC Mode 3] 使用指定公网伪装 IP: ${resolvedWebrtcIp}`);
     }
 
     cdpPort = await allocateCdpPort(settings.baseCdpPort || 19222);
     const args = buildLaunchArgs(profile, cdpPort, startupUrlOverride, slotNumber, {
       effectiveProxyUrl,
       resolvedWebrtcIp,
+      resolvedTimezone,
+      resolvedLocation,
     });
 
     const childEnv = { ...process.env };

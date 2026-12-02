@@ -1202,6 +1202,8 @@ function readFormProfile() {
     location: fd.get('location'),
     proxyServer: fd.get('proxyServer'),
     proxyLeakProtection: form.querySelector('[name="proxyLeakProtection"]').checked,
+    autoSyncProxyGeo: form.querySelector('[name="autoSyncProxyGeo"]').checked,
+    autoMountWidevine: form.querySelector('[name="autoMountWidevine"]').checked,
     webrtcMode: fd.get('webrtcMode') || 'disable_non_proxied_udp',
     webrtcPublicIp: fd.get('webrtcPublicIp'),
     startupUrl: fd.get('startupUrl'),
@@ -1251,6 +1253,8 @@ function openProfileDrawer(profile = null) {
         acceptLang: 'zh-CN,zh,en-US,en',
         startupUrl: state.system?.settings?.defaultStartupUrl || `${location.origin}/audit`,
         proxyLeakProtection: true,
+        autoSyncProxyGeo: false,
+        autoMountWidevine: true,
         webrtcMode: 'disable_non_proxied_udp',
         webrtcPublicIp: '',
         disableSpoofing: [],
@@ -1275,6 +1279,8 @@ function openProfileDrawer(profile = null) {
         acceptLang: 'zh-CN,zh,en-US,en',
         startupUrl: state.system?.settings?.defaultStartupUrl || `${location.origin}/audit`,
         proxyLeakProtection: true,
+        autoSyncProxyGeo: false,
+        autoMountWidevine: true,
         webrtcMode: 'disable_non_proxied_udp',
         webrtcPublicIp: '',
         disableSpoofing: [],
@@ -1313,6 +1319,8 @@ function openProfileDrawer(profile = null) {
     cb.checked = disabledSet.has(cb.value);
   });
   form.querySelector('[name="proxyLeakProtection"]').checked = defaults.proxyLeakProtection !== false;
+  form.querySelector('[name="autoSyncProxyGeo"]').checked = Boolean(defaults.autoSyncProxyGeo);
+  form.querySelector('[name="autoMountWidevine"]').checked = defaults.autoMountWidevine !== false;
   form.querySelector('[name="lowMemoryMode"]').checked = Boolean(defaults.lowMemoryMode);
   form.querySelector('[name="stealthCdp"]').checked = Boolean(defaults.stealthCdp);
 

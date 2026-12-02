@@ -547,8 +547,12 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
       const int full_h = snapshot->Size().height();
       std::vector<uint8_t> right_strip;
       std::vector<uint8_t> bottom_strip;
+      std::vector<uint8_t> left_strip;
+      std::vector<uint8_t> top_strip;
       const void* right_ptr = nullptr;
       const void* bottom_ptr = nullptr;
+      const void* left_ptr = nullptr;
+      const void* top_ptr = nullptr;
       const SkImageInfo& pm_info = image_data_pixmap.info();
       if (pm_info.colorType() == kRGBA_8888_SkColorType ||
           pm_info.colorType() == kBGRA_8888_SkColorType) {
@@ -573,11 +577,45 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
             bottom_ptr = bottom_strip.data();
           }
         }
+        if (sx > 0 && sx <= full_w && sh > 0) {
+          SkImageInfo l_info = SkImageInfo::Make(1, sh, pm_info.colorType(),
+                                                 pm_info.alphaType(),
+                                                 pm_info.refColorSpace());
+          left_strip.resize(static_cast<size_t>(sh) * 4u, 0);
+          if (snapshot->PaintImageForCurrentFrame().readPixels(
+                  l_info, left_strip.data(), 4u, sx - 1, sy)) {
+            left_ptr = left_strip.data();
+          }
+        }
+        if (sy > 0 && sy <= full_h && sw > 0) {
+          SkImageInfo t_info = SkImageInfo::Make(sw, 1, pm_info.colorType(),
+                                                 pm_info.alphaType(),
+                                                 pm_info.refColorSpace());
+          top_strip.resize(static_cast<size_t>(sw) * 4u, 0);
+          if (snapshot->PaintImageForCurrentFrame().readPixels(
+                  t_info, top_strip.data(), static_cast<size_t>(sw) * 4u,
+                  sx, sy - 1)) {
+            top_ptr = top_strip.data();
+          }
+        }
       }
-      StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
+      extern PLATFORM_EXPORT void ShuffleSubchannelColorDataWith4Strips(
+          const void* addr,
+          const SkImageInfo& info,
+          size_t row_bytes,
+          int src_x,
+          int src_y,
+          int full_width,
+          int full_height,
+          bool flip_y,
+          const void* right_strip,
+          const void* bottom_strip,
+          const void* left_strip,
+          const void* top_strip);
+      ShuffleSubchannelColorDataWith4Strips(
           image_data_pixmap.writable_addr(), pm_info,
           image_data_pixmap.rowBytes(), sx, sy, full_w, full_h,
-          /*flip_y=*/false, right_ptr, bottom_ptr);
+          /*flip_y=*/false, right_ptr, bottom_ptr, left_ptr, top_ptr);
     }
   }
 
@@ -1235,13 +1273,18 @@ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
       font, direction, state.GetTextBaseline(), state.GetTextAlign(), text,
       host->GetPlainTextPainter());
 
-  // Scale text metrics with a near-1.0 deterministic factor (1.0 +/- 5e-6)
-  // across both main-thread Canvas and Worker OffscreenCanvas.
+  // Scale fractional text metrics with a near-1.0 deterministic factor
+  // (1.0 +/- 5e-6) across both main-thread Canvas and Worker OffscreenCanvas,
+  // while leaving exact-integer widths (e.g. single emoji glyphs like 32px)
+  // untouched so CreepJS emoji/DOM parity checks never flag synthetic tails.
   const auto& cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (cfg.IsSpoofingEnabled(ungoogled::fingerprint::SpoofingFeature::kCanvas) &&
       text.length() > 0) {
-    const double scale_x = 1.0 + cfg.SignedUnitDouble("measure_text") * 0.00001;
-    text_metrics->Shuffle(scale_x);
+    const double raw_w = text_metrics->width();
+    if (std::isfinite(raw_w) && std::floor(raw_w) != raw_w) {
+      const double scale_x = 1.0 + cfg.SignedUnitDouble("measure_text") * 0.00001;
+      text_metrics->Shuffle(scale_x);
+    }
   }
   return text_metrics;
 }

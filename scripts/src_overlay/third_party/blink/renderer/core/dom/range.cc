@@ -1678,8 +1678,16 @@ DOMRectList* Range::getClientRects() const {
     }
     if (!skip_offset) {
       for (gfx::QuadF& quad : quads) {
-        quad += gfx::Vector2dF(owner_document_->GetNoiseFactorX(),
-                               owner_document_->GetNoiseFactorY());
+        const gfx::RectF bbox = quad.BoundingBox();
+        const bool is_integer_rect =
+            std::floor(bbox.x()) == bbox.x() &&
+            std::floor(bbox.y()) == bbox.y() &&
+            std::floor(bbox.width()) == bbox.width() &&
+            std::floor(bbox.height()) == bbox.height();
+        if (!is_integer_rect) {
+          quad += gfx::Vector2dF(owner_document_->GetNoiseFactorX(),
+                                 owner_document_->GetNoiseFactorY());
+        }
       }
     }
   }
@@ -1702,7 +1710,12 @@ DOMRect* Range::getBoundingClientRect() const {
         skip_offset = parent_el->ShouldSkipClientRectsOffset();
       }
     }
-    if (!skip_offset) {
+    const bool is_integer_rect =
+        std::floor(rect.x()) == rect.x() &&
+        std::floor(rect.y()) == rect.y() &&
+        std::floor(rect.width()) == rect.width() &&
+        std::floor(rect.height()) == rect.height();
+    if (!skip_offset && !is_integer_rect) {
       rect.Offset(owner_document_->GetNoiseFactorX(),
                   owner_document_->GetNoiseFactorY());
     }

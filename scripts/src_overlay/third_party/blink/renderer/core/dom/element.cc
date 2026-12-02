@@ -3495,7 +3495,15 @@ DOMRectList* Element::getClientRects() {
           ungoogled::fingerprint::SpoofingFeature::kClientRects)) {
     if (!ShouldSkipClientRectsOffset()) {
       for (auto& rect : rects) {
-        rect.Offset(GetDocument().GetNoiseFactorX(), GetDocument().GetNoiseFactorY());
+        const bool is_integer_rect =
+            std::floor(rect.x()) == rect.x() &&
+            std::floor(rect.y()) == rect.y() &&
+            std::floor(rect.width()) == rect.width() &&
+            std::floor(rect.height()) == rect.height();
+        if (!is_integer_rect) {
+          rect.Offset(GetDocument().GetNoiseFactorX(),
+                      GetDocument().GetNoiseFactorY());
+        }
       }
     }
   }
@@ -3547,8 +3555,14 @@ gfx::RectF Element::GetBoundingClientRectNoLifecycleUpdate() const {
                                                    *element_layout_object);
   if (ungoogled::fingerprint::FingerprintConfig::Get().IsSpoofingEnabled(
           ungoogled::fingerprint::SpoofingFeature::kClientRects)) {
-    if (!ShouldSkipClientRectsOffset()) {
-      result.Offset(GetDocument().GetNoiseFactorX(), GetDocument().GetNoiseFactorY());
+    const bool is_integer_rect =
+        std::floor(result.x()) == result.x() &&
+        std::floor(result.y()) == result.y() &&
+        std::floor(result.width()) == result.width() &&
+        std::floor(result.height()) == result.height();
+    if (!ShouldSkipClientRectsOffset() && !is_integer_rect) {
+      result.Offset(GetDocument().GetNoiseFactorX(),
+                    GetDocument().GetNoiseFactorY());
     }
   }
   return result;

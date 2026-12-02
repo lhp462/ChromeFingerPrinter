@@ -218,7 +218,7 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
       if (srcImg.data[i + 3] !== readBack.data[i + 3]) alphaMutated++;
     }
 
-    // 4B. Solid color fill (must be 0 mutations)
+    // 4B. Solid color fill + adjacent solid fillRect border (must be 0 mutations)
     const cSolid = document.createElement('canvas'); cSolid.width = 40; cSolid.height = 40;
     const ctxSolid = cSolid.getContext('2d');
     ctxSolid.fillStyle = 'rgb(100, 150, 200)';
@@ -227,6 +227,20 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
     let solidDiffs = 0;
     for (let i = 0; i < sd.length; i += 4) {
       if (sd[i] !== 100 || sd[i+1] !== 150 || sd[i+2] !== 200 || sd[i+3] !== 255) solidDiffs++;
+    }
+    const cAdj = document.createElement('canvas'); cAdj.width = 40; cAdj.height = 20;
+    const ctxAdj = cAdj.getContext('2d');
+    ctxAdj.fillStyle = '#ff0000'; ctxAdj.fillRect(0, 0, 20, 20);
+    ctxAdj.fillStyle = '#0000ff'; ctxAdj.fillRect(20, 0, 20, 20);
+    const ad = ctxAdj.getImageData(0, 0, 40, 20).data;
+    let fillRectBorderMutated = 0;
+    for (let y = 0; y < 20; y++) {
+      for (let x = 0; x < 40; x++) {
+        const idx = (y * 40 + x) * 4;
+        const er = x < 20 ? 255 : 0;
+        const eb = x < 20 ? 0 : 255;
+        if (ad[idx] !== er || ad[idx+1] !== 0 || ad[idx+2] !== eb || ad[idx+3] !== 255) fillRectBorderMutated++;
+      }
     }
 
     // 4C. createImageBitmap(canvas) -> drawImage -> getImageData vs direct getImageData
@@ -272,6 +286,7 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
       maxChannelDelta,
       alphaMutated,
       solidDiffs,
+      fillRectBorderMutated,
       toDataUrlRedrawDoubleNoiseDiffs: doubleNoiseDiffs,
       createImageBitmapDiffs: bmpDiffs,
       deterministicAcrossCanvases: sameUrl,
@@ -467,6 +482,15 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
     const rr = range.getBoundingClientRect();
     const docElRect = document.documentElement.getBoundingClientRect();
     const bodyRect = document.body.getBoundingClientRect();
+    const staticBox = document.createElement('div');
+    staticBox.style.cssText = 'width:100px;height:20px;';
+    const relBox = document.createElement('div');
+    relBox.style.cssText = 'position:relative;left:10px;width:100px;height:20px;';
+    document.body.append(staticBox, relBox);
+    const staticRect = staticBox.getBoundingClientRect();
+    const relRect = relBox.getBoundingClientRect();
+    staticBox.remove();
+    relBox.remove();
     box.remove();
     results.clientRectsDeep = {
       elVsClientRect0: Math.abs(r1.x - r2.x) < 1e-6 && Math.abs(r1.y - r2.y) < 1e-6,
@@ -474,6 +498,8 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
       widthMathConsistent: Math.abs((r1.right - r1.left) - r1.width) < 1e-4,
       docElLeftZero: docElRect.left === 0 && docElRect.top === 0,
       bodyLeftInt: Number.isInteger(bodyRect.left) && Number.isInteger(bodyRect.top),
+      staticMinusBodyLeft: staticRect.left - bodyRect.left,
+      relMinusBodyLeft: relRect.left - bodyRect.left,
     };
   }
 
@@ -618,12 +644,40 @@ const HTML = `<!doctype html><meta charset="utf-8"><title>Red-Team Anti-Detect A
     const fc = document.createElement('canvas');
     const fctx = fc.getContext('2d');
     const w = (f) => { fctx.font = '72px ' + f; return Number(fctx.measureText('mmmmmmmmmmlliAaBb123').width.toFixed(2)); };
+    fctx.font = '32px sans-serif';
+    const emojiWidth = fctx.measureText('😀').width;
+    const zwjWidth = fctx.measureText('❤️‍🔥').width;
+    const emSpan = document.createElement('span');
+    emSpan.style.cssText = 'position:absolute;visibility:hidden;font:32px/1 sans-serif;';
+    emSpan.textContent = '😀';
+    document.body.appendChild(emSpan);
+    const domEmojiWidth = emSpan.getBoundingClientRect().width;
+    emSpan.remove();
+    const menuEl = document.createElement('span');
+    menuEl.style.cssText = 'position:absolute;visibility:hidden;font:menu;';
+    document.body.appendChild(menuEl);
+    const menuCs = getComputedStyle(menuEl);
+    const menuFontFamily = menuCs.fontFamily;
+    const menuFontSize = menuCs.fontSize;
+    menuEl.remove();
+    const vid = document.createElement('video');
+    const hevcCanPlay = vid.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+    const senderH265 = (RTCRtpSender.getCapabilities?.('video')?.codecs || []).some((c) => /h265|hevc/i.test(c.mimeType || ''));
+    const receiverH265 = (RTCRtpReceiver.getCapabilities?.('video')?.codecs || []).some((c) => /h265|hevc/i.test(c.mimeType || ''));
     results.crossOsHardening = {
       sysColors: {
         Highlight: colorOf('Highlight'),
         SelectedItem: colorOf('SelectedItem'),
         ButtonFace: colorOf('ButtonFace'),
       },
+      menuFontFamily,
+      menuFontSize,
+      emojiWidth,
+      domEmojiWidth,
+      zwjWidth,
+      hevcCanPlay,
+      senderH265,
+      receiverH265,
       maxTouchPoints: navigator.maxTouchPoints,
       ontouchstartInWindow: 'ontouchstart' in window,
       pointerFine: matchMedia('(pointer: fine)').matches,
@@ -679,6 +733,7 @@ function assertReport(name, report, expectations) {
     check(report.cdpTraps?.pass === true, `cdpTraps fired: ${JSON.stringify(report.cdpTraps)}`);
     check(report.canvasAdvanced?.putImageDataRoundTripDiffs === 0, `putImageData diffs=${report.canvasAdvanced?.putImageDataRoundTripDiffs}`);
     check(report.canvasAdvanced?.solidDiffs === 0, `solidDiffs=${report.canvasAdvanced?.solidDiffs}`);
+    check(report.canvasAdvanced?.fillRectBorderMutated === 0, `fillRectBorderMutated=${report.canvasAdvanced?.fillRectBorderMutated}`);
     check(report.canvasAdvanced?.toDataUrlRedrawDoubleNoiseDiffs === 0, `doubleNoise=${report.canvasAdvanced?.toDataUrlRedrawDoubleNoiseDiffs}`);
     check(report.canvasAdvanced?.deterministicAcrossCanvases === true, 'canvas not deterministic');
     check(report.webgl2PboAndOffscreen?.pboVsCpuDiffs === 0, `pboVsCpuDiffs=${report.webgl2PboAndOffscreen?.pboVsCpuDiffs}`);
@@ -695,11 +750,23 @@ function assertReport(name, report, expectations) {
         );
       }
     }
-    check(report.clientRectsDeep?.elVsClientRect0 === true && report.clientRectsDeep?.elVsRange === true, 'ClientRects mismatch');
+    check(
+      report.clientRectsDeep?.elVsClientRect0 === true &&
+        report.clientRectsDeep?.elVsRange === true &&
+        report.clientRectsDeep?.staticMinusBodyLeft === 0 &&
+        report.clientRectsDeep?.relMinusBodyLeft === 10,
+      `ClientRects mismatch: ${JSON.stringify(report.clientRectsDeep)}`
+    );
     check(report.workerDeep?.matchesMainHighEntropy === true && report.workerDeep?.matchesMainIntl === true && report.workerDeep?.matchesMainTz === true, 'Worker mismatch');
     check(report.crossOsHardening?.outerGeInner === true, 'outerWidth/Height < innerWidth/Height');
     check(report.crossOsHardening?.caseInsensitiveArialMatch === true, 'case-insensitive Arial lookup failed');
+    const emW = report.crossOsHardening?.emojiWidth;
+    const domEmW = report.crossOsHardening?.domEmojiWidth;
+    const zwjW = report.crossOsHardening?.zwjWidth;
+    check(!Number.isInteger(domEmW) || Math.abs(emW - domEmW) < 1e-6, `integer emoji width mutated: canvas=${emW} vs dom=${domEmW}`);
+    check(zwjW > 0 && zwjW <= emW * 1.25, `emoji ZWJ ❤️‍🔥 split: zwj=${zwjW} vs emoji=${emW}`);
     if (expectations.platform === 'macos') {
+      check(!/segoe ui|dejavu/i.test(report.crossOsHardening?.menuFontFamily || ''), `macOS leaked non-macOS font:menu=${report.crossOsHardening?.menuFontFamily}`);
       check(report.crossOsHardening?.maxTouchPoints === 0 && report.crossOsHardening?.ontouchstartInWindow === false && report.crossOsHardening?.anyPointerCoarse === false, 'macOS leaked touch');
       check(report.crossOsHardening?.blinkMacEqSystemUi === true, 'BlinkMacSystemFont !== system-ui on macOS');
       check(report.crossOsHardening?.appleSysEqSystemUi === false, '-apple-system unexpectedly aliased to system-ui on macOS Chrome');
@@ -723,7 +790,13 @@ function assertReport(name, report, expectations) {
       check(report.crossOsHardening?.blinkMacEqSystemUi === false && report.crossOsHardening?.appleSysEqSystemUi === false, 'Windows leaked macOS system font alias');
       if (!IS_WIN) {
         check(report.crossOsHardening?.systemUiEqSegoeUi === true, 'Windows system-ui !== Segoe UI (leaked host system-ui)');
+        check(report.crossOsHardening?.hevcCanPlay === '', `macOS->Win leaked HEVC canPlayType=${report.crossOsHardening?.hevcCanPlay}`);
+        check(report.crossOsHardening?.senderH265 === false && report.crossOsHardening?.receiverH265 === false, 'macOS->Win leaked WebRTC video/H265');
       }
+      check(
+        /segoe ui/i.test(report.crossOsHardening?.menuFontFamily || '') && report.crossOsHardening?.menuFontSize === '12px',
+        `Windows font:menu mismatch: ${report.crossOsHardening?.menuFontFamily} ${report.crossOsHardening?.menuFontSize}`
+      );
       check(
         report.crossOsHardening?.sysColors?.Highlight !== 'rgb(179, 215, 255)' &&
           report.crossOsHardening?.sysColors?.Highlight !== 'rgba(128, 188, 254, 0.6)',

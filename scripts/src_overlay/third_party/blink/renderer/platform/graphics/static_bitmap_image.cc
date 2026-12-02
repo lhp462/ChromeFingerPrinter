@@ -134,7 +134,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
                                        /*flip_y=*/false, nullptr, nullptr);
 }
 
-void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
+PLATFORM_EXPORT void ShuffleSubchannelColorDataWith4Strips(
     const void* addr,
     const SkImageInfo& info,
     size_t row_bytes,
@@ -144,7 +144,9 @@ void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
     int full_height,
     bool flip_y,
     const void* right_strip,
-    const void* bottom_strip) {
+    const void* bottom_strip,
+    const void* left_strip,
+    const void* top_strip) {
   if (!addr) {
     return;
   }
@@ -189,6 +191,18 @@ void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
     bottom_span = UNSAFE_BUFFERS(base::span<const uint8_t>(
         static_cast<const uint8_t*>(bottom_strip), static_cast<size_t>(w) * 4u));
   }
+  base::span<const uint8_t> left_span;
+  if (left_strip != nullptr) {
+    // SAFETY: Caller guarantees |left_strip| holds |h| RGBA/BGRA pixels.
+    left_span = UNSAFE_BUFFERS(base::span<const uint8_t>(
+        static_cast<const uint8_t*>(left_strip), static_cast<size_t>(h) * 4u));
+  }
+  base::span<const uint8_t> top_span;
+  if (top_strip != nullptr) {
+    // SAFETY: Caller guarantees |top_strip| holds |w| RGBA/BGRA pixels.
+    top_span = UNSAFE_BUFFERS(base::span<const uint8_t>(
+        static_cast<const uint8_t*>(top_strip), static_cast<size_t>(w) * 4u));
+  }
 
   auto pixels_differ_upper7 = [&](base::span<const uint8_t> p1,
                                   base::span<const uint8_t> p2) -> bool {
@@ -196,6 +210,10 @@ void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
               (p1[b_idx] ^ p2[b_idx])) &
              0xFEu) != 0u) ||
            (p1[a_idx] != p2[a_idx]);
+  };
+
+  auto is_semi_alpha = [&](base::span<const uint8_t> p) -> bool {
+    return !p.empty() && p[a_idx] > 0u && p[a_idx] < 255u;
   };
 
   for (int y = 0; y < h; ++y) {
@@ -207,8 +225,8 @@ void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
       const int abs_x = src_x + x;
       const uint64_t hval = ungoogled::fingerprint::FingerprintConfig::Hash64Coords(
           seed, abs_x, abs_y, 0u);
-      // Sparse deterministic candidate mask (~1.5% of coordinates).
-      if ((hval & 0x3Fu) != 0u) {
+      // Sparse deterministic candidate mask (~3.1% of qualifying pixels).
+      if ((hval & 0x1Fu) != 0u) {
         continue;
       }
 
@@ -218,58 +236,120 @@ void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
       const uint8_t b = cur[b_idx];
       const uint8_t a = cur[a_idx];
 
-      if (a == 0u || (r == 0u && g == 0u && b == 0u) ||
-          (r == 255u && g == 255u && b == 255u)) {
+      // Only perturb fully opaque pixels (a == 255) so premultiplied backing
+      // stores (toDataURL -> drawImage -> getImageData) round-trip identically
+      // with zero premul/unpremul rounding drift.
+      if (a != 255u) {
         continue;
       }
 
-      bool is_edge = (a < 255u);
-      if (!is_edge && abs_x + 1 < full_width) {
-        base::span<const uint8_t> right_px;
-        if (x + 1 < w) {
-          right_px = row.subspan(static_cast<size_t>(x + 1) * 4u, 4u);
-        } else if (!right_span.empty()) {
-          right_px = right_span.subspan(static_cast<size_t>(y) * 4u, 4u);
-        }
-        if (!right_px.empty() && pixels_differ_upper7(cur, right_px)) {
-          is_edge = true;
-        }
+      base::span<const uint8_t> left_px;
+      base::span<const uint8_t> right_px;
+      if (x > 0) {
+        left_px = row.subspan(static_cast<size_t>(x - 1) * 4u, 4u);
+      } else if (!left_span.empty()) {
+        left_px = left_span.subspan(static_cast<size_t>(y) * 4u, 4u);
       }
-      if (!is_edge && abs_y + 1 < full_height) {
-        base::span<const uint8_t> bottom_px;
-        if (!flip_y) {
-          if (y + 1 < h) {
-            bottom_px = buf.subspan(
-                row_off + row_bytes + static_cast<size_t>(x) * 4u, 4u);
-          } else if (!bottom_span.empty()) {
-            bottom_px = bottom_span.subspan(static_cast<size_t>(x) * 4u, 4u);
-          }
-        } else {
-          if (y > 0) {
-            bottom_px = buf.subspan(
-                row_off - row_bytes + static_cast<size_t>(x) * 4u, 4u);
-          }
+      if (x + 1 < w) {
+        right_px = row.subspan(static_cast<size_t>(x + 1) * 4u, 4u);
+      } else if (!right_span.empty()) {
+        right_px = right_span.subspan(static_cast<size_t>(y) * 4u, 4u);
+      }
+
+      base::span<const uint8_t> top_px;
+      base::span<const uint8_t> bottom_px;
+      if (!flip_y) {
+        if (y > 0) {
+          top_px = buf.subspan(
+              row_off - row_bytes + static_cast<size_t>(x) * 4u, 4u);
+        } else if (!top_span.empty()) {
+          top_px = top_span.subspan(static_cast<size_t>(x) * 4u, 4u);
         }
-        if (!bottom_px.empty() && pixels_differ_upper7(cur, bottom_px)) {
-          is_edge = true;
+        if (y + 1 < h) {
+          bottom_px = buf.subspan(
+              row_off + row_bytes + static_cast<size_t>(x) * 4u, 4u);
+        } else if (!bottom_span.empty()) {
+          bottom_px = bottom_span.subspan(static_cast<size_t>(x) * 4u, 4u);
+        }
+      } else {
+        if (y + 1 < h) {
+          top_px = buf.subspan(
+              row_off + row_bytes + static_cast<size_t>(x) * 4u, 4u);
+        } else if (!top_span.empty()) {
+          top_px = top_span.subspan(static_cast<size_t>(x) * 4u, 4u);
+        }
+        if (y > 0) {
+          bottom_px = buf.subspan(
+              row_off - row_bytes + static_cast<size_t>(x) * 4u, 4u);
+        } else if (!bottom_span.empty()) {
+          bottom_px = bottom_span.subspan(static_cast<size_t>(x) * 4u, 4u);
         }
       }
 
-      if (!is_edge) {
+      // Condition A: strictly interior transition where BOTH opposite neighbors
+      // differ in upper 7 bits / alpha (opaque-bg gradients, curves, AA text,
+      // WebGL 3D scenes; never triggers on >=2x2 axis-aligned solid fillRect
+      // interiors or 2-color step borders).
+      // Condition B: opaque glyph/shape edge directly adjacent to a
+      // semi-transparent AA fringe pixel (0 < neighbor.a < 255), covering
+      // solid-color text/curves drawn on transparent canvases while leaving
+      // 100% of opaque fillRect / putImageData tests untouched.
+      const bool has_aa_neighbor =
+          is_semi_alpha(left_px) || is_semi_alpha(right_px) ||
+          is_semi_alpha(top_px) || is_semi_alpha(bottom_px);
+      const bool is_black_or_white = (r == 0u && g == 0u && b == 0u) ||
+                                     (r == 255u && g == 255u && b == 255u);
+      bool is_aa_transition = has_aa_neighbor;
+      if (!is_aa_transition && !is_black_or_white) {
+        if (abs_x > 0 && abs_x + 1 < full_width && !left_px.empty() &&
+            !right_px.empty() && pixels_differ_upper7(left_px, cur) &&
+            pixels_differ_upper7(cur, right_px)) {
+          is_aa_transition = true;
+        } else if (abs_y > 0 && abs_y + 1 < full_height && !top_px.empty() &&
+                   !bottom_px.empty() && pixels_differ_upper7(top_px, cur) &&
+                   pixels_differ_upper7(cur, bottom_px)) {
+          is_aa_transition = true;
+        }
+      }
+
+      if (!is_aa_transition) {
         continue;
       }
 
-      if (r >= 2u && r <= 253u) {
+      if (has_aa_neighbor) {
         cur[r_idx] = (r & 0xFEu) | static_cast<uint8_t>((hval >> 8) & 1u);
-      }
-      if (g >= 2u && g <= 253u) {
         cur[g_idx] = (g & 0xFEu) | static_cast<uint8_t>((hval >> 9) & 1u);
-      }
-      if (b >= 2u && b <= 253u) {
         cur[b_idx] = (b & 0xFEu) | static_cast<uint8_t>((hval >> 10) & 1u);
+      } else {
+        if (r >= 2u && r <= 253u) {
+          cur[r_idx] = (r & 0xFEu) | static_cast<uint8_t>((hval >> 8) & 1u);
+        }
+        if (g >= 2u && g <= 253u) {
+          cur[g_idx] = (g & 0xFEu) | static_cast<uint8_t>((hval >> 9) & 1u);
+        }
+        if (b >= 2u && b <= 253u) {
+          cur[b_idx] = (b & 0xFEu) | static_cast<uint8_t>((hval >> 10) & 1u);
+        }
       }
     }
   }
+}
+
+void StaticBitmapImage::ShuffleSubchannelColorDataWithStride(
+    const void* addr,
+    const SkImageInfo& info,
+    size_t row_bytes,
+    int src_x,
+    int src_y,
+    int full_width,
+    int full_height,
+    bool flip_y,
+    const void* right_strip,
+    const void* bottom_strip) {
+  ShuffleSubchannelColorDataWith4Strips(addr, info, row_bytes, src_x, src_y,
+                                        full_width, full_height, flip_y,
+                                        right_strip, bottom_strip, nullptr,
+                                        nullptr);
 }
 
 }  // namespace blink

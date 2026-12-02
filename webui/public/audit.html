@@ -125,7 +125,7 @@
         </div>
         <div>
           <h1>指纹自检实验室 · Self-Audit Lab</h1>
-          <p>针对 Chromium 148.0.7778.215 全栈隐蔽性、防泄露、抗测谎与多进程一致性的 27 项端到端回归测试</p>
+          <p>针对 Chromium 148.0.7778.215 全栈隐蔽性、防泄露、抗测谎与多进程一致性的 28 项端到端回归测试</p>
         </div>
       </div>
 
@@ -150,7 +150,7 @@
           <span class="score-val" id="scoreBadge">--</span>
         </div>
         <div>
-          <div class="score-meta-title" id="summaryText">正在执行 27 项全栈一致性、防泄露与抗测谎检测...</div>
+          <div class="score-meta-title" id="summaryText">正在执行 28 项全栈一致性、防泄露与抗测谎检测...</div>
           <div class="score-meta-pills" id="summaryPills">
             <span class="pill">检测初始化中</span>
           </div>
@@ -193,8 +193,8 @@
         ids: ['H4-canvas-consistency', 'M17-canvas-putimagedata', 'C2-measureText', 'C1-readPixels', 'M16-webgl2-pbo', 'H3-webgl-mutable-state', 'H3-webgl-ext-aa', 'H2-webgl-os-match', 'M12-webgl-debug-shaders', 'M4-webgpu', 'M13-webgpu-features'],
       },
       {
-        title: '硬件、音频、字体、抗测谎与多进程一致',
-        ids: ['H5-deviceMemory', 'M5-hardwareConcurrency', 'M3-audio', 'M3-clientRects', 'M15-lie-detectors', 'M2-fonts', 'M11-cross-os-fonts', 'M8-voices-ext', 'M9-worker'],
+        title: '硬件、音频、字体、媒体编解码、抗测谎与多进程一致',
+        ids: ['H5-deviceMemory', 'M5-hardwareConcurrency', 'M3-audio', 'M3-clientRects', 'M15-lie-detectors', 'M2-fonts', 'M11-cross-os-fonts', 'M8-voices-ext', 'M18-hevc-media-codecs', 'M9-worker'],
       },
     ];
 
@@ -303,17 +303,29 @@
         checks.push({ id, name, status, detail, data });
       };
 
-      // 1. Canvas measureText() sanity (Bug C2)
+      // 1. Canvas measureText() sanity + integer Emoji / ZWJ integrity (Bug C2)
       try {
         const c = document.createElement('canvas');
         const ctx = c.getContext('2d');
         ctx.font = '16px Arial';
         const m = ctx.measureText('Hello World 123');
-        const ok = Number.isFinite(m.width) && m.width > 50 && m.width < 300;
-        add('C2-measureText', 'Canvas measureText() 正常宽度', ok ? 'PASS' : 'FAIL',
-          `width=${m.width}, actualBoundingBoxRight=${m.actualBoundingBoxRight}`, { width: m.width });
+        ctx.font = '32px sans-serif';
+        const emojiW = ctx.measureText('😀').width;
+        const zwjW = ctx.measureText('❤️‍🔥').width;
+        const emSpan = document.createElement('span');
+        emSpan.style.cssText = 'position:absolute;visibility:hidden;font:32px/1 sans-serif;';
+        emSpan.textContent = '😀';
+        document.body.appendChild(emSpan);
+        const domEmojiW = emSpan.getBoundingClientRect().width;
+        emSpan.remove();
+        const emojiIntOk = !Number.isInteger(domEmojiW) || Math.abs(emojiW - domEmojiW) < 1e-6;
+        const zwjOk = Number.isFinite(zwjW) && zwjW > 0 && zwjW <= emojiW * 1.25;
+        const ok = Number.isFinite(m.width) && m.width > 50 && m.width < 300 && emojiIntOk && zwjOk;
+        add('C2-measureText', 'Canvas measureText() 正常宽度与 Emoji/ZWJ 整数保真', ok ? 'PASS' : 'FAIL',
+          `width=${m.width}, actualBoundingBoxRight=${m.actualBoundingBoxRight}\nemoji 😀=${emojiW} (dom=${domEmojiW}, exact=${emojiIntOk}), ZWJ ❤️‍🔥=${zwjW} (intact=${zwjOk})`,
+          { width: m.width, emojiW, domEmojiW, zwjW, emojiIntOk, zwjOk });
       } catch (e) {
-        add('C2-measureText', 'Canvas measureText() 正常宽度', 'FAIL', String(e));
+        add('C2-measureText', 'Canvas measureText() 正常宽度与 Emoji/ZWJ 整数保真', 'FAIL', String(e));
       }
 
       // 2. WebGL readPixels 16-bit packed safety (Bug C1)
@@ -373,11 +385,38 @@
         for (let i = 0; i < urlB64.length; i++) urlBytes[i] = urlB64.charCodeAt(i);
         const samePng = urlBytes.length === blobBuf.byteLength &&
           (await sha256Hex(urlBytes.buffer)) === (await sha256Hex(blobBuf));
-        const ok = diffs === 0 && samePng;
-        add('H4-canvas-consistency', 'Canvas 全图/子区/toDataURL/toBlob 一致性', ok ? 'PASS' : 'FAIL',
-          `子区域像素差异数=${diffs}, toDataURL===toBlob=${samePng}, canvasHash=${await sha256Hex(full.data.buffer)}`);
+
+        // Adjacent solid fillRect border immutability (CreepJS / BrowserLeaks)
+        const cAdj = document.createElement('canvas'); cAdj.width = 40; cAdj.height = 20;
+        const ctxAdj = cAdj.getContext('2d');
+        ctxAdj.fillStyle = '#ff0000'; ctxAdj.fillRect(0, 0, 20, 20);
+        ctxAdj.fillStyle = '#0000ff'; ctxAdj.fillRect(20, 0, 20, 20);
+        const adjD = ctxAdj.getImageData(0, 0, 40, 20).data;
+        let adjBorderDiffs = 0;
+        for (let y = 0; y < 20; y++) {
+          for (let x = 0; x < 40; x++) {
+            const idx = (y * 40 + x) * 4;
+            const er = x < 20 ? 255 : 0;
+            const eb = x < 20 ? 0 : 255;
+            if (adjD[idx] !== er || adjD[idx + 1] !== 0 || adjD[idx + 2] !== eb || adjD[idx + 3] !== 255) adjBorderDiffs++;
+          }
+        }
+
+        // toDataURL -> Image -> drawImage -> getImageData 0-diff idempotency (CreepJS)
+        const imgDec = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url1; });
+        const cDec = document.createElement('canvas'); cDec.width = 240; cDec.height = 80;
+        const ctxDec = cDec.getContext('2d');
+        ctxDec.drawImage(imgDec, 0, 0);
+        const decData = ctxDec.getImageData(0, 0, 240, 80).data;
+        let redrawDiffs = 0;
+        for (let i = 0; i < full.data.length; i++) if (full.data[i] !== decData[i]) redrawDiffs++;
+
+        const ok = diffs === 0 && samePng && adjBorderDiffs === 0 && redrawDiffs === 0;
+        add('H4-canvas-consistency', 'Canvas 全图/子区/toDataURL/回绘/色块边界一致性', ok ? 'PASS' : 'FAIL',
+          `子区差异=${diffs}, toDataURL===toBlob=${samePng}, 相邻色块边界篡改=${adjBorderDiffs}, toDataURL回绘差异=${redrawDiffs}, canvasHash=${await sha256Hex(full.data.buffer)}`,
+          { diffs, samePng, adjBorderDiffs, redrawDiffs });
       } catch (e) {
-        add('H4-canvas-consistency', 'Canvas 全图/子区/toDataURL/toBlob 一致性', 'FAIL', String(e));
+        add('H4-canvas-consistency', 'Canvas 全图/子区/toDataURL/回绘/色块边界一致性', 'FAIL', String(e));
       }
 
       // 4. WebGL mutable GL state integrity (Bug H3)
@@ -507,7 +546,7 @@
         add('M3-audio', 'OfflineAudioContext 整数采样率与音频指纹', 'FAIL', String(e));
       }
 
-      // 12. ClientRects Element vs Range consistency (Bug M3)
+      // 12. ClientRects Element vs Range consistency + integer box 0-drift (Bug M3)
       try {
         const div = document.createElement('div');
         div.style.cssText = 'position:absolute; top:24px; left:36px; width:120px; height:40px; pointer-events:none; opacity:0;';
@@ -518,13 +557,37 @@
         range.selectNode(div);
         const rRange = range.getBoundingClientRect();
         div.remove();
+
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'position:absolute;top:0;left:0;margin:0;padding:0;pointer-events:none;opacity:0;';
+        const staticBox = document.createElement('div');
+        staticBox.style.cssText = 'width:100px;height:20px;';
+        const relBox = document.createElement('div');
+        relBox.style.cssText = 'position:relative;left:10px;width:100px;height:20px;';
+        const rotBox = document.createElement('div');
+        rotBox.style.cssText = 'width:100px;height:40px;transform:rotate(15deg);display:inline-block;';
+        wrap.append(staticBox, relBox, rotBox);
+        document.body.appendChild(wrap);
+        const wr = wrap.getBoundingClientRect();
+        const sr = staticBox.getBoundingClientRect();
+        const rr = relBox.getBoundingClientRect();
+        const rotEl = rotBox.getBoundingClientRect();
+        const rotRange = document.createRange();
+        rotRange.selectNode(rotBox);
+        const rotRg = rotRange.getBoundingClientRect();
+        wrap.remove();
+
         const dx = Math.abs(rEl.x - rRange.x);
         const dy = Math.abs(rEl.y - rRange.y);
-        const ok = dx < 1e-6 && dy < 1e-6;
-        add('M3-clientRects', 'ClientRects (Element vs Range 一致性)', ok ? 'PASS' : 'FAIL',
-          `Element=(${rEl.x}, ${rEl.y}) vs Range=(${rRange.x}, ${rRange.y}), delta=(${dx}, ${dy})`);
+        const dxRot = Math.abs(rotEl.x - rotRg.x);
+        const dyRot = Math.abs(rotEl.y - rotRg.y);
+        const intZeroDrift = sr.left === wr.left && (rr.left - wr.left) === 10 && Number.isInteger(rEl.x) && Number.isInteger(rEl.y);
+        const ok = dx < 1e-6 && dy < 1e-6 && dxRot < 1e-6 && dyRot < 1e-6 && intZeroDrift;
+        add('M3-clientRects', 'ClientRects (Element vs Range 与整数坐标 0 漂移)', ok ? 'PASS' : 'FAIL',
+          `Element=(${rEl.x}, ${rEl.y}) vs Range=(${rRange.x}, ${rRange.y}), staticDrift=${sr.left - wr.left}, relDelta=${rr.left - wr.left}, rotDelta=(${dxRot.toFixed(6)}, ${dyRot.toFixed(6)})`,
+          { dx, dy, dxRot, dyRot, intZeroDrift, staticDrift: sr.left - wr.left, relDelta: rr.left - wr.left });
       } catch (e) {
-        add('M3-clientRects', 'ClientRects (Element vs Range 一致性)', 'FAIL', String(e));
+        add('M3-clientRects', 'ClientRects (Element vs Range 与整数坐标 0 漂移)', 'FAIL', String(e));
       }
 
       // 13. UA / Client Hints / HTTP Headers consistency (Bug M1)
@@ -813,17 +876,34 @@
         const blinkMacMatch = Math.abs(wBlinkMac - wSystemUi) < 0.01;
         const appleSysMatch = Math.abs(wAppleSys - wSystemUi) < 0.01;
         const linuxHasCore = hasFont('Ubuntu') || hasFont('DejaVu Sans') || hasFont('Liberation Sans');
+        // CSS System Font keyword alignment (font: menu)
+        const sysFontEl = document.createElement('span');
+        sysFontEl.style.cssText = 'position:absolute;visibility:hidden;font:menu;';
+        document.body.appendChild(sysFontEl);
+        const menuCs = getComputedStyle(sysFontEl);
+        const menuFam = menuCs.fontFamily;
+        const menuSize = menuCs.fontSize;
+        const menuFont = `${menuFam} ${menuSize}`;
+        sysFontEl.remove();
+        let sysFontOk = true;
+        if (plat.includes('win')) {
+          sysFontOk = /segoe ui/i.test(menuFam) && menuSize === '12px';
+        } else if (plat.includes('linux')) {
+          sysFontOk = /dejavu sans|liberation sans|ubuntu/i.test(menuFam) && !/segoe ui/i.test(menuFam);
+        } else if (plat.includes('mac')) {
+          sysFontOk = !/segoe ui|dejavu sans/i.test(menuFam);
+        }
         let ok = true;
         if (plat.includes('win')) {
-          ok = macPresent.length === 0 && winEssPresent.length === winEssential.length && localSegoe && !localPingFang && !localPingFangPs && !blinkMacMatch && !appleSysMatch;
+          ok = macPresent.length === 0 && winEssPresent.length === winEssential.length && localSegoe && !localPingFang && !localPingFangPs && !blinkMacMatch && !appleSysMatch && sysFontOk;
         } else if (plat.includes('linux')) {
-          ok = macPresent.length === 0 && winPresent.length === 0 && linuxHasCore && !localPingFang && !localPingFangPs && !localYaHei && !localSegoe && !localArial && !blinkMacMatch && !appleSysMatch;
+          ok = macPresent.length === 0 && winPresent.length === 0 && linuxHasCore && !localPingFang && !localPingFangPs && !localYaHei && !localSegoe && !localArial && !blinkMacMatch && !appleSysMatch && sysFontOk;
         } else if (plat.includes('mac')) {
-          ok = macPresent.length >= 4 && winPresent.length === 0 && !localYaHei && !localSegoe && localPingFangPs && !localPingFang && blinkMacMatch && !appleSysMatch;
+          ok = macPresent.length >= 4 && winPresent.length === 0 && !localYaHei && !localSegoe && localPingFangPs && !localPingFang && blinkMacMatch && !appleSysMatch && sysFontOk;
         }
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', ok ? 'PASS' : 'FAIL',
-          `platform=${plat}\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Segoe UI=${localSegoe}, Microsoft YaHei=${localYaHei}, PingFangSC-Regular=${localPingFangPs}, PingFang SC=${localPingFang}, Arial=${localArial}\nBlinkMacSystemFont===system-ui: ${blinkMacMatch} (${wBlinkMac.toFixed(2)} vs ${wSystemUi.toFixed(2)}), -apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
-          { plat, macPresent, winPresent, localSegoe, localYaHei, localPingFang, localPingFangPs, localArial, blinkMacMatch, appleSysMatch, wMenlo, wMonaco });
+          `platform=${plat}, CSS font:menu=${menuFont} (ok=${sysFontOk})\nmacOS独占字体检出(${macPresent.length}): ${macPresent.join(', ') || '无'}\nWindows核心字体检出(${winPresent.length}): ${winPresent.join(', ') || '无'}\n@font-face local(): Segoe UI=${localSegoe}, Microsoft YaHei=${localYaHei}, PingFangSC-Regular=${localPingFangPs}, PingFang SC=${localPingFang}, Arial=${localArial}\nBlinkMacSystemFont===system-ui: ${blinkMacMatch} (${wBlinkMac.toFixed(2)} vs ${wSystemUi.toFixed(2)}), -apple-system===system-ui: ${appleSysMatch} (${wAppleSys.toFixed(2)}), Menlo=${wMenlo.toFixed(2)} vs Monaco=${wMonaco.toFixed(2)}`,
+          { plat, menuFont, sysFontOk, macPresent, winPresent, localSegoe, localYaHei, localPingFang, localPingFangPs, localArial, blinkMacMatch, appleSysMatch, wMenlo, wMonaco });
       } catch (e) {
         add('M11-cross-os-fonts', '跨系统字体集合隔离与目标系统字体匹配', 'FAIL', String(e));
       }
@@ -1026,6 +1106,30 @@
         add('M17-canvas-putimagedata', 'Canvas putImageData 已知像素回环 0 篡改', 'FAIL', String(e));
       }
 
+      // 28. Cross-OS HEVC / H.265 Codec Gating & MediaDevices Label Isolation
+      try {
+        const plat = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+        const vid = document.createElement('video');
+        const hevcPlay = vid.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+        const senderH265 = (RTCRtpSender.getCapabilities?.('video')?.codecs || []).some((c) => /h265|hevc/i.test(c.mimeType || ''));
+        const receiverH265 = (RTCRtpReceiver.getCapabilities?.('video')?.codecs || []).some((c) => /h265|hevc/i.test(c.mimeType || ''));
+        const devices = navigator.mediaDevices?.enumerateDevices ? await navigator.mediaDevices.enumerateDevices() : [];
+        const leakedHostLabels = devices
+          .map((d) => d.label || '')
+          .filter((l) => l && (
+            (plat.includes('win') && /macbook|facetime|apple|coreaudio/i.test(l)) ||
+            (plat.includes('linux') && /macbook|facetime|apple|realtek|microsoft/i.test(l)) ||
+            (plat.includes('mac') && /realtek|high definition audio/i.test(l))
+          ));
+        const hevcOk = plat.includes('mac') ? true : (!hevcPlay && !senderH265 && !receiverH265);
+        const ok = hevcOk && leakedHostLabels.length === 0;
+        add('M18-hevc-media-codecs', '跨系统 HEVC/H.265 编解码与媒体设备隔离', ok ? 'PASS' : 'FAIL',
+          `platform=${plat}, canPlayType(hvc1)="${hevcPlay}", WebRTC H265(sender=${senderH265}, receiver=${receiverH265}), mediaDevices=${devices.length}, leakedHostLabels=${leakedHostLabels.length}`,
+          { plat, hevcPlay, senderH265, receiverH265, deviceCount: devices.length, leakedHostLabels });
+      } catch (e) {
+        add('M18-hevc-media-codecs', '跨系统 HEVC/H.265 编解码与媒体设备隔离', 'FAIL', String(e));
+      }
+
       lastChecks = checks;
       const elapsedMs = Math.round(performance.now() - tStart);
       const pass = checks.filter((c) => c.status === 'PASS').length;
@@ -1122,7 +1226,7 @@
       renderChecks();
     });
     document.getElementById('btnRerun').addEventListener('click', () => {
-      runAudit().then(() => showToast('已完成新一轮 27 项指纹自检'));
+      runAudit().then(() => showToast('已完成新一轮 28 项指纹自检'));
     });
     document.getElementById('btnCopyJson').addEventListener('click', (e) => {
       e.preventDefault();

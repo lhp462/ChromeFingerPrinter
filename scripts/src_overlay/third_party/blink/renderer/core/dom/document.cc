@@ -1053,8 +1053,17 @@ Document::Document(const DocumentInit& initializer,
   const auto& fp_cfg = ungoogled::fingerprint::FingerprintConfig::Get();
   if (fp_cfg.IsSpoofingEnabled(
           ungoogled::fingerprint::SpoofingFeature::kClientRects)) {
-    noise_factor_x_ = fp_cfg.SignedUnitDouble("clientrects_offset_x") * 0.002;
-    noise_factor_y_ = fp_cfg.SignedUnitDouble("clientrects_offset_y") * 0.002;
+    // Quantize to exact Blink LayoutUnit 1/64px (0.015625) increments so
+    // ClientRects never expose synthetic non-LayoutUnit float artifacts
+    // (like 0.00089px) to CreepJS or Fingerprint.com lie detectors.
+    static constexpr double kLayoutUnitSteps[4] = {
+        -2.0 / 64.0, -1.0 / 64.0, 1.0 / 64.0, 2.0 / 64.0};
+    const uint64_t hx = ungoogled::fingerprint::FingerprintConfig::Hash64(
+        fp_cfg.seed(), "clientrects_step_x");
+    const uint64_t hy = ungoogled::fingerprint::FingerprintConfig::Hash64(
+        fp_cfg.seed(), "clientrects_step_y");
+    noise_factor_x_ = kLayoutUnitSteps[hx & 3u];
+    noise_factor_y_ = kLayoutUnitSteps[hy & 3u];
   } else {
     noise_factor_x_ = 0.0;
     noise_factor_y_ = 0.0;

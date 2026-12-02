@@ -395,6 +395,22 @@
                   <small>配置代理时自动注入 --host-resolver-rules（禁止本地 DNS）与 --disable-quic。</small>
                 </div>
               </label>
+
+              <label class="switch-card">
+                <input type="checkbox" name="autoSyncProxyGeo" />
+                <div>
+                  <strong>启动前按代理出口自动同步时区、定位与 WebRTC IP</strong>
+                  <small>适合动态/轮换住宅代理：每次启动前通过代理探测出口 IP，自动对齐 --timezone、--fingerprint-location 与 Mode 3 WebRTC IP。</small>
+                </div>
+              </label>
+
+              <label class="switch-card">
+                <input type="checkbox" name="autoMountWidevine" checked />
+                <div>
+                  <strong>自动挂载本机 Chrome / Edge Widevine CDM</strong>
+                  <small>通过本地符号链接复用宿主机已安装浏览器的 WidevineCdm，原生通过 com.widevine.alpha EME 检测（零二进制再分发）。</small>
+                </div>
+              </label>
             </div>
 
             <div class="section-card">

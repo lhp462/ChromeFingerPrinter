@@ -2,7 +2,7 @@
 /**
  * Automated verification harness for ChromeFingerPrinter (Chromium 148.0.7778.215 Win64 / macOS arm64).
  * Launches the compiled or portable Chromium against the local WebUI /audit endpoint across 5
- * cross-OS & touchscreen scenarios and verifies all 27 audit checks (PASS=27, WARN=0, FAIL=0) end-to-end.
+ * cross-OS & touchscreen scenarios and verifies all 28 audit checks (PASS=28, WARN=0, FAIL=0) end-to-end.
  */
 import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
